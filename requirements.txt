@@ -1,6 +1,6 @@
-fastapi
-uvicorn
-google-genai
-edge-tts
-pydantic
-pillow
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+edge-tts>=6.1.12
+pydantic>=2.0.0
+requests>=2.31.0
+yt-dlp>=2024.12.0
