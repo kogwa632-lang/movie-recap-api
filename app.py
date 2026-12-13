@@ -1,5 +1,4 @@
-import ast
-import base64
+import asyncio
 import json
 import os
 import re
@@ -8,10 +7,11 @@ import subprocess
 import tempfile
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 import edge_tts
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -42,6 +42,8 @@ ASPECT_MAP = {
     "1:1": (640, 640, 720, 720, 460),
 }
 
+RECAP_JOBS = {}
+
 
 class GenerateReq(BaseModel):
     prompt: str
@@ -49,17 +51,6 @@ class GenerateReq(BaseModel):
     pollinations_key: str = ""
     voice: str = "thiha_normal"
     aspect_ratio: str = "9:16"
-
-
-class RecapReq(BaseModel):
-    video_base64: str
-    mime_type: str = "video/mp4"
-    gemini_key: str
-    voice: str = "thiha_normal"
-    mode: str = "recap"
-    anti_copy: bool = True
-    mirror: bool = True
-    watermark: str = ""
 
 
 def cleanup_dir(path: str):
@@ -82,7 +73,7 @@ def call_gemini(gemini_key: str, parts: list) -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=180) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data["candidates"][0]["content"]["parts"][0]["text"]
     except urllib.error.HTTPError as e:
@@ -90,6 +81,60 @@ def call_gemini(gemini_key: str, parts: list) -> str:
         raise HTTPException(status_code=502, detail=f"Gemini API Error ({e.code}): {err_body[:300]}")
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini Error: {str(e)}")
+
+
+def upload_to_gemini_files(gemini_key: str, file_path: str, mime_type: str = "video/mp4") -> str:
+    key_q = urllib.parse.quote(gemini_key.strip())
+    file_size = os.path.getsize(file_path)
+    start_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={key_q}"
+    start_headers = {
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": str(file_size),
+        "X-Goog-Upload-Header-Content-Type": mime_type,
+        "Content-Type": "application/json",
+    }
+    start_req = urllib.request.Request(
+        start_url,
+        data=json.dumps({"file": {"display_name": "recap_video"}}).encode("utf-8"),
+        headers=start_headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(start_req, timeout=60) as resp:
+        upload_url = resp.headers.get("X-Goog-Upload-URL")
+    if not upload_url:
+        raise RuntimeError("Gemini File Upload URL မရပါ။")
+
+    video_bytes = Path(file_path).read_bytes()
+    up_req = urllib.request.Request(
+        upload_url,
+        data=video_bytes,
+        headers={
+            "Content-Length": str(file_size),
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(up_req, timeout=240) as resp:
+        info = json.loads(resp.read().decode("utf-8"))
+
+    file_obj = info.get("file", info)
+    file_uri = file_obj["uri"]
+    file_name = file_obj["name"]
+
+    for _ in range(45):
+        check_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={key_q}"
+        with urllib.request.urlopen(check_url, timeout=30) as resp:
+            st_data = json.loads(resp.read().decode("utf-8"))
+        state = st_data.get("state", "ACTIVE")
+        if state == "ACTIVE":
+            return file_uri
+        if state == "FAILED":
+            raise RuntimeError("Gemini က ဗီဒီယိုကို ဖတ်မရပါ။")
+        import time
+        time.sleep(2)
+    raise RuntimeError("Gemini File processing အချိန်ကြာလွန်းနေပါသည်။")
 
 
 def parse_json_text(raw: str):
@@ -121,9 +166,8 @@ def get_duration(media_path: str) -> float:
 
 
 def render_subtitle_png(text: str, out_png: str, width_pt: int = 460):
-    markup = (
-        f'<span font_desc="Padauk Bold 22" foreground="#FFFFFF">{text}</span>'
-    )
+    safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    markup = f'<span font_desc="Padauk Bold 22" foreground="#FFFFFF">{safe_text}</span>'
     subprocess.run(
         [
             "pango-view",
@@ -143,12 +187,7 @@ def render_subtitle_png(text: str, out_png: str, width_pt: int = 460):
 
 
 def render_watermark_png(text: str, out_png: str):
-    safe_text = (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .strip()
-    )
+    safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
     markup = f'<span font_desc="Padauk Bold 16" foreground="#FFFFFFCC">{safe_text}</span>'
     subprocess.run(
         [
@@ -231,9 +270,7 @@ async def generate_video(req: GenerateReq):
             fetch_pollinations_image(img_prompt, img_path, img_w, img_h, req.pollinations_key)
             await synth_tts(narration, req.voice, mp3_path)
             dur = get_duration(mp3_path)
-
-            safe_sub = narration.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            render_subtitle_png(safe_sub, sub_path, width_pt=sub_pt)
+            render_subtitle_png(narration, sub_path, width_pt=sub_pt)
 
             ff_cmd = [
                 "ffmpeg",
@@ -258,7 +295,9 @@ async def generate_video(req: GenerateReq):
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
+                "-threads",
+                "1",
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",
@@ -276,19 +315,7 @@ async def generate_video(req: GenerateReq):
 
         final_mp4 = os.path.join(workdir, "peno_ai_video.mp4")
         subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                concat_txt,
-                "-c",
-                "copy",
-                final_mp4,
-            ],
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", final_mp4],
             check=True,
         )
         return FileResponse(
@@ -304,60 +331,92 @@ async def generate_video(req: GenerateReq):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/recap")
-async def recap_video(req: RecapReq):
-    if not req.gemini_key.strip():
-        raise HTTPException(status_code=400, detail="Gemini API Key ထည့်ပေးပါ။")
-    if not req.video_base64.strip():
-        raise HTTPException(status_code=400, detail="ဗီဒီယို ဖိုင်ရွေးပေးပါ။")
-
-    workdir = tempfile.mkdtemp(prefix="peno_recap_")
+async def process_recap_job(
+    job_id: str,
+    workdir: str,
+    in_vid: str,
+    gemini_key: str,
+    voice: str,
+    mode: str,
+    anti_copy: bool,
+    mirror: bool,
+    watermark: str,
+):
     try:
-        b64_data = req.video_base64.split(",")[-1]
-        raw_bytes = base64.b64decode(b64_data)
-        if len(raw_bytes) > 22 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="ဗီဒီယိုဖိုင် 20MB ထက် မကျော်ရပါ။")
-
-        in_vid = os.path.join(workdir, "input.mp4")
-        Path(in_vid).write_bytes(raw_bytes)
+        RECAP_JOBS[job_id]["message"] = "⏳ ဗီဒီယိုကို AI ဖတ်နိုင်အောင် ပြင်ဆင်နေပါတယ်..."
         vid_dur = get_duration(in_vid)
+        gemini_vid = os.path.join(workdir, "gemini_proxy.mp4")
 
+        await asyncio.to_thread(
+            subprocess.run,
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                in_vid,
+                "-vf",
+                "scale=trunc(min(360\\,iw)/2)*2:-2",
+                "-r",
+                "6",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "32",
+                "-threads",
+                "1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "48k",
+                gemini_vid,
+            ],
+            check=True,
+        )
+
+        RECAP_JOBS[job_id]["message"] = "🤖 AI က ဗီဒီယိုတစ်ခုလုံးကို ကြည့်ရှုပြီး ဇာတ်လမ်းရေးနေပါတယ်..."
+        file_uri = await asyncio.to_thread(upload_to_gemini_files, gemini_key, gemini_vid, "video/mp4")
+
+        seg_count = max(3, min(18, int(vid_dur // 12) + 1))
         style_instruction = (
             "dramatic Burmese movie recap narration (ဇာတ်လမ်းပြန်ပြောပြသလို)"
-            if req.mode == "recap"
+            if mode == "recap"
             else "natural Burmese dubbing/commentary matching the action"
         )
         prompt = (
-            f"Watch this {vid_dur:.1f}s video and write a {style_instruction}. "
-            "Return JSON with key 'lines': a list of 2 to 4 short Burmese narration segments "
-            "that fit smoothly inside the video duration. Each item must have 'text' (Burmese string)."
+            f"Watch this entire {vid_dur:.1f}-second video and write a full-length {style_instruction}. "
+            f"Return JSON with key 'lines': a list of {seg_count} Burmese narration segments covering the start, middle, and end. "
+            "Each item must have 'text' (1-2 clear Burmese sentences)."
         )
 
-        raw = call_gemini(
-            req.gemini_key,
+        raw = await asyncio.to_thread(
+            call_gemini,
+            gemini_key,
             [
-                {"inlineData": {"mimeType": req.mime_type, "data": b64_data}},
+                {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
                 {"text": prompt},
             ],
         )
         data = parse_json_text(raw)
         lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
         if not lines:
-            raise HTTPException(status_code=500, detail="Recap စာသား ထုတ်မရပါ။")
+            raise RuntimeError("Recap စာသား ထုတ်မရပါ။")
 
+        RECAP_JOBS[job_id]["message"] = "🎙️ မြန်မာအသံနဲ့ စာတန်းထိုး ဖန်တီးနေပါတယ်..."
         full_text = " ".join(lines)
         tts_mp3 = os.path.join(workdir, "recap_tts.mp3")
-        await synth_tts(full_text, req.voice, tts_mp3)
+        await synth_tts(full_text, voice, tts_mp3)
 
         sub_png = os.path.join(workdir, "recap_sub.png")
         sub_text = "\n".join(lines[:3])
-        safe_sub = sub_text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        render_subtitle_png(safe_sub, sub_png, width_pt=420)
+        await asyncio.to_thread(render_subtitle_png, sub_text, sub_png, 420)
 
+        RECAP_JOBS[job_id]["message"] = "🎬 Anti-Copy + ဗီဒီယို ပေါင်းစပ်နေပါတယ် (ခဏစောင့်ပါ)..."
         vf_parts = []
-        if req.mirror:
+        if mirror:
             vf_parts.append("hflip")
-        if req.anti_copy:
+        if anti_copy:
             vf_parts.append("crop=trunc(iw*0.92/2)*2:trunc(ih*0.92/2)*2")
             vf_parts.append("eq=contrast=1.06:saturation=1.12:brightness=0.02")
         vf_parts.append("scale=trunc(min(720\\,iw)/2)*2:-2")
@@ -366,9 +425,9 @@ async def recap_video(req: RecapReq):
         inputs = ["-i", in_vid, "-i", sub_png, "-i", tts_mp3]
         final_v_label = "[subv]"
 
-        if req.watermark.strip():
+        if watermark.strip():
             wm_png = os.path.join(workdir, "watermark.png")
-            render_watermark_png(req.watermark.strip(), wm_png)
+            await asyncio.to_thread(render_watermark_png, watermark.strip(), wm_png)
             inputs = ["-i", in_vid, "-i", sub_png, "-i", wm_png, "-i", tts_mp3]
             filter_chain += ";[subv][2:v]overlay=W-w-20:20[wmv]"
             final_v_label = "[wmv]"
@@ -390,7 +449,9 @@ async def recap_video(req: RecapReq):
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            "ultrafast",
+            "-threads",
+            "1",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
@@ -398,16 +459,77 @@ async def recap_video(req: RecapReq):
             "-shortest",
             out_mp4,
         ]
-        subprocess.run(ff_cmd, check=True)
+        await asyncio.to_thread(subprocess.run, ff_cmd, check=True)
 
-        return FileResponse(
-            out_mp4,
-            media_type="video/mp4",
-            filename="peno_recap_video.mp4",
-            background=BackgroundTask(cleanup_dir, workdir),
-        )
+        RECAP_JOBS[job_id]["status"] = "done"
+        RECAP_JOBS[job_id]["out_mp4"] = out_mp4
+        RECAP_JOBS[job_id]["message"] = "✅ Recap ဗီဒီယို ဖန်တီးပြီးပါပြီ!"
+    except Exception as e:
+        RECAP_JOBS[job_id]["status"] = "error"
+        RECAP_JOBS[job_id]["message"] = f"❌ Error: {str(e)}"
+        cleanup_dir(workdir)
+
+
+@app.post("/recap_start")
+async def recap_start(
+    request: Request,
+    gemini_key: str = "",
+    voice: str = "nilar_fast",
+    mode: str = "recap",
+    anti_copy: bool = True,
+    mirror: bool = True,
+    watermark: str = "",
+):
+    if not gemini_key.strip():
+        raise HTTPException(status_code=400, detail="Gemini API Key ထည့်ပေးပါ။")
+
+    workdir = tempfile.mkdtemp(prefix="peno_recap_")
+    in_vid = os.path.join(workdir, "input.mp4")
+    total_bytes = 0
+    try:
+        with open(in_vid, "wb") as f:
+            async for chunk in request.stream():
+                total_bytes += len(chunk)
+                if total_bytes > 150 * 1024 * 1024:
+                    raise HTTPException(status_code=400, detail="ဗီဒီယိုဖိုင် 150MB ထက် မကျော်ရပါ။")
+                f.write(chunk)
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="ဗီဒီယို ဖိုင်ရွေးပေးပါ။")
     except Exception as e:
         cleanup_dir(workdir)
         if isinstance(e, HTTPException):
             raise e
         raise HTTPException(status_code=500, detail=str(e))
+
+    job_id = uuid.uuid4().hex[:12]
+    RECAP_JOBS[job_id] = {
+        "status": "processing",
+        "message": "⏳ ဗီဒီယို လက်ခံရရှိပြီး စတင်နေပါပြီ...",
+        "workdir": workdir,
+        "out_mp4": None,
+    }
+    asyncio.create_task(
+        process_recap_job(job_id, workdir, in_vid, gemini_key, voice, mode, anti_copy, mirror, watermark)
+    )
+    return {"job_id": job_id}
+
+
+@app.get("/recap_status/{job_id}")
+def recap_status(job_id: str):
+    job = RECAP_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job ရှာမတွေ့ပါ။")
+    return {"status": job["status"], "message": job["message"]}
+
+
+@app.get("/recap_download/{job_id}")
+def recap_download(job_id: str):
+    job = RECAP_JOBS.pop(job_id, None)
+    if not job or not job.get("out_mp4") or not os.path.exists(job["out_mp4"]):
+        raise HTTPException(status_code=404, detail="ဗီဒီယို ဖိုင်မရှိပါ။")
+    return FileResponse(
+        job["out_mp4"],
+        media_type="video/mp4",
+        filename="peno_recap_video.mp4",
+        background=BackgroundTask(cleanup_dir, job["workdir"]),
+    )
