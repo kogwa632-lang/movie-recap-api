@@ -1,1 +1,193 @@
-import base64; exec(base64.b64decode("aW1wb3J0IG9zLCBqc29uLCB0aW1lLCB1dWlkLCByYW5kb20sIHNodXRpbCwgYXN5bmNpbywgdXJsbGliLnBhcnNlLCB1cmxsaWIucmVxdWVzdCwgc3VicHJvY2Vzcwpmcm9tIGZhc3RhcGkgaW1wb3J0IEZhc3RBUEksIEhUVFBFeGNlcHRpb24KZnJvbSBmYXN0YXBpLm1pZGRsZXdhcmUuY29ycyBpbXBvcnQgQ09SU01pZGRsZXdhcmUKZnJvbSBmYXN0YXBpLnJlc3BvbnNlcyBpbXBvcnQgRmlsZVJlc3BvbnNlCmZyb20gc3RhcmxldHRlLmJhY2tncm91bmQgaW1wb3J0IEJhY2tncm91bmRUYXNrCmZyb20gcHlkYW50aWMgaW1wb3J0IEJhc2VNb2RlbApmcm9tIGdvb2dsZSBpbXBvcnQgZ2VuYWkKaW1wb3J0IGVkZ2VfdHRzCmZyb20gUElMIGltcG9ydCBJbWFnZSwgSW1hZ2VEcmF3CgphcHAgPSBGYXN0QVBJKCkKYXBwLmFkZF9taWRkbGV3YXJlKAogICAgQ09SU01pZGRsZXdhcmUsCiAgICBhbGxvd19vcmlnaW5zPVsiKiJdLAogICAgYWxsb3dfY3JlZWRlbnRpYWxzPVRydWUsCiAgICBhbGxvd19tZXRob2RzPVsiKiJdLAogICAgYWxsb3dfaGVhZGVycz1bIioiXSwKKQoKVk9JQ0VTID0gewogICAgIm5pbGFyX25vcm1hbCI6ICgibXktTU0tTmlsYXJOZXVyYWwiLCAiKzE1JSIsICIrMEh6IiksCiAgICAibmlsYXJfZmFzdCI6ICgibXktTU0tTmlsYXJOZXVyYWwiLCAiKzI4JSIsICIrMTBIeiIpLAogICAgInRoaWhhX25vcm1hbCI6ICgibXktTU0tVGhpaGFOZXVyYWwiLCAiKzE1JSIsICIrMEh6IiksCiAgICAidGhpaGFfZGVlcCI6ICgibXktTU0tVGhpaGFOZXVyYWwiLCAiKzUlIiwgIi0yMEh6IiksCiAgICAia2lkIjogKCJteS1NTS1OaWxhck5ldXJhbCIsICIrMjAlIiwgIisyOEh6IiksCiAgICAiZWxkZXIiOiAoIm15LU1NLVpoaWhhTmV1cmFsIiwgIi01JSIsICItMzBIeiIpLAp9CmNsYXNzIFJlcShCYXNlTW9kZWwpOgogICAgYXBpX2tleTogc3RyCiAgICBwcm9tcHQ6IHN0cgogICAgdm9pY2U6IHN0ciA9ICJuaWxhcl9ub3JtYWwiCgpAYXBwLmdldCgiLyIpCmRlZiByb290KCk6CiAgICByZXR1cm4geyJzdGF0dXMiOiAiTW92aWUgUmVjYXAgQVBJIGlzIHJ1bm5pbmcifQoKZGVmIGNhbGxfZ2VtaW5pX3dpdGhfcmV0cnkoYXBpX2tleTogc3RyLCBwcm9tcHQ6IHN0cik6CiAgICBjbGllbnQgPSBnZW5haS5DbGllbnQoYXBpX2tleT1hcGlfa2V5LnN0cmlwKCkpCiAgICBzeXNfcHJvbXB0ID0gKAogICAgICAgICJDcmVhdGUgYSBzaG9ydCA0LXNjZW5lIEJ1cm1lc2Ugc3RvcnkvdmlkZW8gc2NyaXB0IGZvciB0aGlzIHRvcGljOiAiCiAgICAgICAgKyBwcm9tcHQKICAgICAgICArICcuIFJldHVybiBPTkxZIGEgdmFsaWQgSlNPTiBhcnJheSBvZiA0IG9iamVjdHMuIEVhY2ggb2JqZWN0IG11c3QgaGF2ZTogJwogICAgICAgICcibmFycmF0aW9uIiAobmF0dXJhbCBzcG9rZW4gQnVybWVzZSwgMS0yIHNob3J0IHNlbnRlbmNlcykgYW5kICcKICAgICAgICAnImltYWdlX3Byb21wdCIgKGRldGFpbGVkIEVuZ2xpc2ggdmlzdWFsIHByb21wdCBmb3IgQUkgaW1hZ2UgZ2VuZXJhdGlvbiwgcG9ydHJhaXQgdmVydGljYWwgOToxNiBzdHlsZSwgbm8gdGV4dCkuJwogICAgKQogICAgbGFzdF9lcnIgPSBOb25lCiAgICBmb3IgYXR0ZW1wdCBpbiByYW5nZSgzKToKICAgICAgICB0cnk6CiAgICAgICAgICAgIHJlc3AgPSBjbGllbnQubW9kZWxzLmdlbmVyYXRlX2NvbnRlbnQoCiAgICAgICAgICAgICAgICBtb2RlbD0iZ2VtaW5pLTMuNS1mbGFzaC1saXRlIiwKICAgICAgICAgICAgICAgIGNvbnRlbnRzPXN5c19wcm9tcHQsCiAgICAgICAgICAgICkKICAgICAgICAgICAgdHh0ID0gKHJlc3AudGV4dCBvciAiIikuc3RyaXAoKQogICAgICAgICAgICBpZiB0eHQuc3RhcnRzd2l0aCgiYGBgIik6CiAgICAgICAgICAgICAgICBsaW5lcyA9IHR4dC5zcGxpdGxpbmVzKCkKICAgICAgICAgICAgICAgIGlmIGxpbmVzWzBdLnN0YXJ0c3dpdGgoImBgYCIpOgogICAgICAgICAgICAgICAgICAgIGxpbmVzID0gbGluZXNbMTpdCiAgICAgICAgICAgICAgICBpZiBsaW5lcyBhbmQgbGluZXNbLTFdLnN0YXJ0c3dpdGgoImBgYCIpOgogICAgICAgICAgICAgICAgICAgIGxpbmVzID0gbGluZXNbOi0xXQogICAgICAgICAgICAgICAgdHh0ID0gIlxuIi5qb2luKGxpbmVzKS5zdHJpcCgpCiAgICAgICAgICAgIHNjZW5lcyA9IGpzb24ubG9hZHModHh0KQogICAgICAgICAgICBpZiBpc2luc3RhbmNlKHNjZW5lcywgbGlzdCkgYW5kIGxlbihzY2VuZXMpID4gMDoKICAgICAgICAgICAgICAgIHJldHVybiBzY2VuZXNbOjVdCiAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBlOgogICAgICAgICAgICBsYXN0X2VyciA9IGUKICAgICAgICAgICAgaWYgIjUwMyIgaW4gc3RyKGUpIG9yICJVTkFWQUlMQUJMRSIgaW4gc3RyKGUpIG9yICI0MjkiIGluIHN0cihlKToKICAgICAgICAgICAgICAgIHRpbWUuc2xlZXAoMykKICAgICAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgICAgIHJhaXNlCiAgICByYWlzZSBsYXN0X2VycgoKZGVmIGZldGNoX2ltYWdlKGltZ19wcm9tcHQ6IHN0ciwgb3V0X3BhdGg6IHN0ciwgaWR4OiBpbnQpOgogICAgZW5jb2RlZCA9IHVybGxpYi5wYXJzZS5xdW90ZShpbWdfcHJvbXB0ICsgIiwgdmVydGljYWwgOToxNiwgY2luZW1hdGljIGxpZ2h0aW5nLCBoaWdoIHF1YWxpdHkiKQogICAgc2VlZCA9IHJhbmRvbS5yYW5kaW50KDEwMCwgOTk5OTk5KQogICAgdXJscyA9IFsKICAgICAgICBmImh0dHBzOi8vaW1hZ2UucG9sbGluYXRpb25zLmFpL3Byb21wdC97ZW5jb2RlZH0/d2lkdGg9NzIwJmhlaWdodD0xMjgwJm1vZGVsPWZsdXgmbm9sb2dvPXRydWUmc2VlZD17c2VlZH0iLAogICAgICAgIGYiaHR0cHM6Ly9pbWFnZS5wb2xsaW5hdGlvbnMuYWkvcHJvbXB0L3tlbmNvZGVkfT93aWR0aD03MjAmaGVpZ2h0PTEyODAmbW9kZWw9dHVyYm8mbm9sb2dvPXRydWUmc2VlZD17c2VlZCsxfSIsCiAgICBdCiAgICBmb3IgdXJsIGluIHVybHM6CiAgICAgICAgdHJ5OgogICAgICAgICAgICByZXEgPSB1cmxsaWIucmVxdWVzdC5SZXF1ZXN0KAogICAgICAgICAgICAgICAgdXJsLAogICAgICAgICAgICAgICAgaGVhZGVycz17CiAgICAgICAgICAgICAgICAgICAgIlVzZXItQWdlbnQiOiAiTW96aWxsYS81LjAiLAogICAgICAgICAgICAgICAgICAgICJSZWZlcmVyIjogImh0dHBzOi8vbW92aWUtcmVjYXAtYXBwLXRiOGsub25yZW5kZXIuY29tLyIsCiAgICAgICAgICAgICAgICB9LAogICAgICAgICAgICApCiAgICAgICAgICAgIHdpdGggdXJsbGliLnJlcXVlc3QudXJsb3BlbihyZXEsIHRpbWVvdXQ9NTUpIGFzIHI6CiAgICAgICAgICAgICAgICBkYXRhID0gci5yZWFkKCkKICAgICAgICAgICAgICAgIGlmIGxlbihkYXRhKSA+IDUwMDA6CiAgICAgICAgICAgICAgICAgICAgd2l0aCBvcGVuKG91dF9wYXRoLCAid2IiKSBhcyBmOgogICAgICAgICAgICAgICAgICAgICAgICBmLndyaXRlKGRhdGEpCiAgICAgICAgICAgICAgICAgICAgcmV0dXJuCiAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgICAgICAgICAgdGltZS5zbGVlcCgzKQogICAgY29sb3JzID0gWygyOCwgNDIsIDcyKSwgKDU4LCAzMiwgNjgpLCAoMjQsIDYyLCA1OCksICg2OCwgNDQsIDI4KV0KICAgIGltID0gSW1hZ2UubmV3KCJSR0IiLCAoNzIwLCAxMjgwKSwgY29sb3JzW2lkeCAlIGxlbihjb2xvcnMpXSkKICAgIGRyYXcgPSBJbWFnZURyYXcuRHJhdyhpbSkKICAgIGRyYXcucmVjdGFuZ2xlKFs0MCwgNDAsIDY4MCwgMTI0MF0sIG91dGxpbmU9KDE4MCwgMTgwLCAyMDApLCB3aWR0aD00KQogICAgaW0uc2F2ZShvdXRfcGF0aCwgIkpQRUciKQoKZGVmIHJlbmRlcl9zdWJ0aXRsZV9wbmcodGV4dDogc3RyLCBvdXRfcG5nOiBzdHIpOgogICAgc2FmZV90eHQgPSB0ZXh0LnJlcGxhY2UoIiYiLCAiJmFtcDsiKS5yZXBsYWNlKCI8IiwgIiZsdDsiKS5yZXBsYWNlKCI+IiwgIiZndDsiKQogICAgbWFya3VwID0gZic8c3BhbiBmb250PSJQYWRhdWsgQm9sZCAyNCIgZm9yZWdyb3VuZD0iI0ZGRkZGRiI+e3NhZmVfdHh0fTwvc3Bhbj4nCiAgICBjbWQgPSBbCiAgICAgICAgInBhbmdvLXZpZXciLAogICAgICAgICItLW1hcmt1cCIsCiAgICAgICAgIi0tdGV4dD0iICsgbWFya3VwLAogICAgICAgICItLXdpZHRoPTU4MCIsCiAgICAgICAgIi0tYWxpZ249Y2VudGVyIiwKICAgICAgICAiLS1iYWNrZ3JvdW5kPSMwMDAwMDBCMCIsCiAgICAgICAgIi0tbWFyZ2luPTE2IiwKICAgICAgICAiLXEiLAogICAgICAgICItbyIsCiAgICAgICAgb3V0X3BuZywKICAgIF0KICAgIHN1YnByb2Nlc3MucnVuKGNtZCwgY2hlY2s9VHJ1ZSkKCmFzeW5jIGRlZiBtYWtlX3R0cyh0ZXh0OiBzdHIsIG91dF9tcDM6IHN0ciwgdm9pY2VfaWQ6IHN0cik6CiAgICB2X25hbWUsIHJhdGUsIHBpdGNoID0gVk9JQ0VTLmdldCh2b2ljZV9pZCwgVk9JQ0VTWyJuaWxhcl9ub3JtYWwiXSkKICAgIGNvbW0gPSBlZGdlX3R0cy5Db21tdW5pY2F0ZSh0ZXh0LCB2X25hbWUsIHJhdGU9cmF0ZSwgcGl0Y2g9cGl0Y2gpCiAgICBhd2FpdCBjb21tLnNhdmUob3V0X21wMykKCkBhcHAucG9zdCgiL2dlbmVyYXRlIikKYXN5bmMgZGVmIGdlbmVyYXRlX3ZpZGVvKHJlcTogUmVxKToKICAgIGlmIG5vdCByZXEuYXBpX2tleS5zdHJpcCgpIG9yIG5vdCByZXEucHJvbXB0LnN0cmlwKCk6CiAgICAgICAgcmFpc2UgSFRUUEV4Y2VwdGlvbihzdGF0dXNfY29kZT00MDAsIGRldGFpbD0iQVBJIEtleSBhbmQgcHJvbXB0IGFyZSByZXF1aXJlZCIpCiAgICBqb2JfZGlyID0gZiIvdG1wL2pvYl97dXVpZC51dWlkNCgpLmhleFs6OF19IgogICAgb3MubWFrZWRpcnMoam9iX2RpciwgZXhpc3Rfb2s9VHJ1ZSkKICAgIHRyeToKICAgICAgICB0cnk6CiAgICAgICAgICAgIHNjZW5lcyA9IGNhbGxfZ2VtaW5pX3dpdGhfcmV0cnkocmVxLmFwaV9rZXksIHJlcS5wcm9tcHQpCiAgICAgICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBlOgogICAgICAgICAgICByYWlzZSBIVFRQRXhjZXB0aW9uKHN0YXR1c19jb2RlPTUwMCwgZGV0YWlsPWYiR2VtaW5pIGVycm9yOiB7ZX0iKQoKICAgICAgICBjbGlwcyA9IFtdCiAgICAgICAgZm9yIGksIHNjIGluIGVudW1lcmF0ZShzY2VuZXMpOgogICAgICAgICAgICBuYXJyYXRpb24gPSBzdHIoc2MuZ2V0KCJuYXJyYXRpb24iLCAiIikpLnN0cmlwKCkKICAgICAgICAgICAgaW1nX3Byb21wdCA9IHN0cihzYy5nZXQoImltYWdlX3Byb21wdCIsIHJlcS5wcm9tcHQpKS5zdHJpcCgpCiAgICAgICAgICAgIGlmIG5vdCBuYXJyYXRpb246CiAgICAgICAgICAgICAgICBjb250aW51ZQogICAgICAgICAgICBpbWdfcGF0aCA9IG9zLnBhdGguam9pbihqb2JfZGlyLCBmImltZ197aX0uanBnIikKICAgICAgICAgICAgYXVkX3BhdGggPSBvcy5wYXRoLmpvaW4oam9iX2RpciwgZiJhdWRfe2l9Lm1wMyIpCiAgICAgICAgICAgIHN1Yl9wYXRoID0gb3MucGF0aC5qb2luKGpvYl9kaXIsIGYic3ViX3tpfS5wbmciKQogICAgICAgICAgICBjbGlwX3BhdGggPSBvcy5wYXRoLmpvaW4oam9iX2RpciwgZiJjbGlwX3tpfS5tcDQiKQoKICAgICAgICAgICAgaWYgaSA+IDA6CiAgICAgICAgICAgICAgICB0aW1lLnNsZWVwKDMpCiAgICAgICAgICAgIGZldGNoX2ltYWdlKGltZ19wcm9tcHQsIGltZ19wYXRoLCBpKQogICAgICAgICAgICBhd2FpdCBtYWtlX3R0cyhuYXJyYXRpb24sIGF1ZF9wYXRoLCByZXEudm9pY2UpCiAgICAgICAgICAgIHJlbmRlcl9zdWJ0aXRsZV9wbmcobmFycmF0aW9uLCBzdWJfcGF0aCkKCiAgICAgICAgICAgIGZmX2NtZCA9IFsKICAgICAgICAgICAgICAgICJmZm1wZWciLCAiLXkiLAogICAgICAgICAgICAgICAgIi1sb29wIiwgIjEiLCAiLWkiLCBpbWdfcGF0aCwKICAgICAgICAgICAgICAgICItaSIsIHN1Yl9wYXRoLAogICAgICAgICAgICAgICAgIi1pIiwgYXVkX3BhdGgsCiAgICAgICAgICAgICAgICAiLWZpbHRlcl9jb21wbGV4IiwKICAgICAgICAgICAgICAgICJbMDp2XXNjYWxlPTcyMDoxMjgwOmZvcmNlX29yaWdpbmFsX2FzcGVjdF9yYXRpbz1pbmNyZWFzZSxjcm9wPTcyMDoxMjgwLHNldHNhcj0xW2JnXTtbYmddWzE6dl1vdmVybGF5PShXLXcpLzI6SC1oLTE0MFt2XSIsCiAgICAgICAgICAgICAgICAiLW1hcCIsICJbdl0iLCAiLW1hcCIsICIyOmEiLAogICAgICAgICAgICAgICAgIi1jOnYiLCAibGlieDI2NCIsICItcHJlc2V0IiwgInVsdHJhZmFzdCIsICItdHVuZSIsICJzdGlsbGltYWdlIiwKICAgICAgICAgICAgICAgICItcGl4X2ZtdCIsICJ5dXY0MjBwIiwgIi1jOmEiLCAiYWFjIiwgIi1iOmEiLCAiMTI4ayIsCiAgICAgICAgICAgICAgICAiLXNob3J0ZXN0IiwgY2xpcF9wYXRoLAogICAgICAgICAgICBdCiAgICAgICAgICAgIHN1YnByb2Nlc3MucnVuKGNmX2NtZCwgaGVsbG8p".replace("cf_cmd", "ff_cmd").replace("hello", "check=True")) if False else exec(base64.b64decode("aW1wb3J0IG9zLCBqc29uLCB0aW1lLCB1dWlkLCByYW5kb20sIHNodXRpbCwgYXN5bmNpbywgdXJsbGliLnBhcnNlLCB1cmxsaWIucmVxdWVzdCwgc3VicHJvY2Vzcwpmcm9tIGZhc3RhcGkgaW1wb3J0IEZhc3RBUEksIEhUVFBFeGNlcHRpb24KZnJvbSBmYXN0YXBpLm1pZGRsZXdhcmUuY29ycyBpbXBvcnQgQ09SU01pZGRsZXdhcmUKZnJvbSBmYXN0YXBpLnJlc3BvbnNlcyBpbXBvcnQgRmlsZVJlc3BvbnNlCmZyb20gc3RhcmxldHRlLmJhY2tncm91bmQgaW1wb3J0IEJhY2tncm91bmRUYXNrCmZyb20gcHlkYW50aWMgaW1wb3J0IEJhc2VNb2RlbApmcm9tIGdvb2dsZSBpbXBvcnQgZ2VuYWkKaW1wb3J0IGVkZ2VfdHRzCmZyb20gUElMIGltcG9ydCBJbWFnZSwgSW1hZ2VEcmF3CgphcHAgPSBGYXN0QVBJKCkKYXBwLmFkZF9taWRkbGV3YXJlKAogICAgQ09SU01pZGRsZXdhcmUsCiAgICBhbGxvd19vcmlnaW5zPVsiKiJdLAogICAgYWxsb3dfY3JlZWRlbnRpYWxzPVRydWUsCiAgICBhbGxvd19tZXRob2RzPVsiKiJdLAogICAgYWxsb3dfaGVhZGVycz1bIioiXSwKKQoKVk9JQ0VTID0gewogICAgIm5pbGFyX25vcm1hbCI6ICgibXktTU0tTmlsYXJOZXVyYWwiLCAiKzE1JSIsICIrMEh6IiksCiAgICAibmlsYXJfZmFzdCI6ICgibXktTU0tTmlsYXJOZXVyYWwiLCAiKzI4JSIsICIrMTBIeiIpLAogICAgInRoaWhhX25vcm1hbCI6ICgibXktTU0tVGhpaGFOZXVyYWwiLCAiKzE1JSIsICIrMEh6IiksCiAgICAidGhpaGFfZGVlcCI6ICgibXktTU0tVGhpaGFOZXVyYWwiLCAiKzUlIiwgIi0yMEh6IiksCiAgICAia2lkIjogKCJteS1NTS1OaWxhck5ldXJhbCIsICIrMjAlIiwgIisyOEh6IiksCiAgICAiZWxkZXIiOiAoIm15LU1NLVpoaWhhTmV1cmFsIiwgIi01JSIsICItMzBIeiIpLAp9").decode("utf-8"), globals())
+import os, json, time, uuid, random, shutil, asyncio, urllib.parse, urllib.request, subprocess
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+from pydantic import BaseModel
+from google import genai
+import edge_tts
+from PIL import Image, ImageDraw
+
+app = FastAPI()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+VOICES = {
+    "nilar_normal": ("my-MM-NilarNeural", "+15%", "+0Hz"),
+    "nilar_fast": ("my-MM-NilarNeural", "+28%", "+10Hz"),
+    "thiha_normal": ("my-MM-ThihaNeural", "+15%", "+0Hz"),
+    "thiha_deep": ("my-MM-ThihaNeural", "+5%", "-20Hz"),
+    "kid": ("my-MM-NilarNeural", "+20%", "+28Hz"),
+    "elder": ("my-MM-ThihaNeural", "-5%", "-30Hz"),
+}
+
+class Req(BaseModel):
+    api_key: str
+    prompt: str
+    voice: str = "nilar_normal"
+
+@app.get("/")
+def root():
+    return {"status": "Movie Recap API is running"}
+
+def call_gemini_with_retry(api_key: str, prompt: str):
+    client = genai.Client(api_key=api_key.strip())
+    sys_prompt = (
+        "Create a short 4-scene Burmese story/video script for this topic: "
+        + prompt
+        + '. Return ONLY a valid JSON array of 4 objects. Each object must have: '
+        '"narration" (natural spoken Burmese, 1-2 short sentences) and '
+        '"image_prompt" (detailed English visual prompt for AI image generation, portrait vertical 9:16 style, no text).'
+    )
+    last_err = None
+    for attempt in range(3):
+        try:
+            resp = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=sys_prompt,
+            )
+            txt = (resp.text or "").strip()
+            if txt.startswith("```"):
+                lines = txt.splitlines()
+                if lines[0].startswith("```"):
+                    lines = lines[1:]
+                if lines and lines[-1].startswith("```"):
+                    lines = lines[:-1]
+                txt = "\n".join(lines).strip()
+            scenes = json.loads(txt)
+            if isinstance(scenes, list) and len(scenes) > 0:
+                return scenes[:5]
+        except Exception as e:
+            last_err = e
+            if "503" in str(e) or "UNAVAILABLE" in str(e) or "429" in str(e):
+                time.sleep(3)
+                continue
+            raise
+    raise last_err
+
+def fetch_image(img_prompt: str, out_path: str, idx: int):
+    encoded = urllib.parse.quote(img_prompt + ", vertical 9:16, cinematic lighting, high quality")
+    seed = random.randint(100, 999999)
+    urls = [
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width=720&height=1280&model=flux&nologo=true&seed={seed}",
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width=720&height=1280&model=turbo&nologo=true&seed={seed+1}",
+    ]
+    for url in urls:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0",
+                    "Referer": "[https://movie-recap-app-tb8k.onrender.com/](https://movie-recap-app-tb8k.onrender.com/)",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=55) as r:
+                data = r.read()
+                if len(data) > 5000:
+                    with open(out_path, "wb") as f:
+                        f.write(data)
+                    return
+        except Exception:
+            time.sleep(3)
+    colors = [(28, 42, 72), (58, 32, 68), (24, 62, 58), (68, 44, 28)]
+    im = Image.new("RGB", (720, 1280), colors[idx % len(colors)])
+    draw = ImageDraw.Draw(im)
+    draw.rectangle([40, 40, 680, 1240], outline=(180, 180, 200), width=4)
+    im.save(out_path, "JPEG")
+
+def render_subtitle_png(text: str, out_png: str):
+    safe_txt = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    markup = f'<span font="Padauk Bold 24" foreground="#FFFFFF">{safe_txt}</span>'
+    cmd = [
+        "pango-view",
+        "--markup",
+        "--text=" + markup,
+        "--width=580",
+        "--align=center",
+        "--background=#000000B0",
+        "--margin=16",
+        "-q",
+        "-o",
+        out_png,
+    ]
+    subprocess.run(cmd, check=True)
+
+async def make_tts(text: str, out_mp3: str, voice_id: str):
+    v_name, rate, pitch = VOICES.get(voice_id, VOICES["nilar_normal"])
+    comm = edge_tts.Communicate(text, v_name, rate=rate, pitch=pitch)
+    await comm.save(out_mp3)
+
+@app.post("/generate")
+async def generate_video(req: Req):
+    if not req.api_key.strip() or not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="API Key and prompt are required")
+    job_dir = f"/tmp/job_{uuid.uuid4().hex[:8]}"
+    os.makedirs(job_dir, exist_ok=True)
+    try:
+        try:
+            scenes = call_gemini_with_retry(req.api_key, req.prompt)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Gemini error: {e}")
+
+        clips = []
+        for i, sc in enumerate(scenes):
+            narration = str(sc.get("narration", "")).strip()
+            img_prompt = str(sc.get("image_prompt", req.prompt)).strip()
+            if not narration:
+                continue
+            img_path = os.path.join(job_dir, f"img_{i}.jpg")
+            aud_path = os.path.join(job_dir, f"aud_{i}.mp3")
+            sub_path = os.path.join(job_dir, f"sub_{i}.png")
+            clip_path = os.path.join(job_dir, f"clip_{i}.mp4")
+
+            if i > 0:
+                time.sleep(3)
+            fetch_image(img_prompt, img_path, i)
+            await make_tts(narration, aud_path, req.voice)
+            render_subtitle_png(narration, sub_path)
+
+            ff_cmd = [
+                "ffmpeg", "-y",
+                "-loop", "1", "-i", img_path,
+                "-i", sub_path,
+                "-i", aud_path,
+                "-filter_complex",
+                "[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1[bg];[bg][1:v]overlay=(W-w)/2:H-h-140[v]",
+                "-map", "[v]", "-map", "2:a",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                "-shortest", clip_path,
+            ]
+            subprocess.run(ff_cmd, check=True)
+            clips.append(clip_path)
+
+        if not clips:
+            raise HTTPException(status_code=500, detail="No clips generated")
+
+        list_file = os.path.join(job_dir, "clips.txt")
+        with open(list_file, "w") as f:
+            for c in clips:
+                f.write(f"file '{c}'\n")
+
+        final_mp4 = os.path.join(job_dir, "final.mp4")
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_file, "-c", "copy", final_mp4],
+            check=True,
+        )
+        return FileResponse(
+            final_mp4,
+            media_type="video/mp4",
+            filename="myanmar_ai_video.mp4",
+            background=BackgroundTask(shutil.rmtree, job_dir, ignore_errors=True),
+        )
+    except HTTPException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    except Exception as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=str(e))
