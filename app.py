@@ -328,7 +328,7 @@ def parse_json_text(raw: str):
     return json.loads(cleaned)
 
 
-async def synth_tts(text: str, voice_key: str, out_mp3: str, extra_speed: float = 1.0, extra_pitch: float = 1.0, elevenlabs_key: str = ""):
+async def synth_tts(text: str, voice_key: str, out_mp3: str, extra_speed: float = 1.0, extra_pitch: float = 1.0, elevenlabs_key: str = "", apply_eq: bool = True):
     if elevenlabs_key and elevenlabs_key.strip():
         def _el_tts():
             el_voice = "pNInz6obpgDQGcFmaJgB" if "thiha" in voice_key or "male" in voice_key or "elder" in voice_key else "21m00Tcm4TlvDq8ikWAM"
@@ -340,18 +340,24 @@ async def synth_tts(text: str, voice_key: str, out_mp3: str, extra_speed: float 
             )
             r.raise_for_status()
             Path(out_mp3).write_bytes(r.content)
-        await asyncio.to_thread(_el_tts)
-        return
+        try:
+            await asyncio.to_thread(_el_tts)
+            return
+        except Exception:
+            pass  # Fallback to Studio Mic EQ edge-tts if ElevenLabs key fails or quota ends
 
     voice_name, base_rate, base_pitch = VOICE_MAP.get(voice_key, VOICE_MAP["nilar_soft"])
     rate_pct = int(base_rate + (extra_speed - 1.0) * 100)
     pitch_hz = int(base_pitch + (extra_pitch - 1.0) * 100)
     rate_str = f"{rate_pct:+d}%"
     pitch_str = f"{pitch_hz:+d}Hz"
+    if not apply_eq:
+        comm = edge_tts.Communicate(text=text, voice=voice_name, rate=rate_str, pitch=pitch_str)
+        await comm.save(out_mp3)
+        return
     raw_mp3 = out_mp3 + ".raw.mp3"
     comm = edge_tts.Communicate(text=text, voice=voice_name, rate=rate_str, pitch=pitch_str)
     await comm.save(raw_mp3)
-    # Warm Studio Mic EQ + compression + trim dead air
     af = "highpass=f=85,lowpass=f=9500,equalizer=f=220:width_type=h:width=160:g=3,acompressor=threshold=-18dB:ratio=2.8:attack=10:release=120"
     await asyncio.to_thread(
         subprocess.run,
@@ -360,6 +366,22 @@ async def synth_tts(text: str, voice_key: str, out_mp3: str, extra_speed: float 
     )
     if os.path.exists(raw_mp3):
         os.remove(raw_mp3)
+
+
+
+def get_video_dims(media_path: str) -> tuple:
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", media_path,
+            ],
+            text=True,
+        ).strip()
+        w, h = out.split("x")
+        return max(320, int(w)), max(320, int(h))
+    except Exception:
+        return 720, 1280
 
 
 def get_duration(media_path: str) -> float:
@@ -477,6 +499,90 @@ def split_subtitle_chunks(text: str, aspect_ratio: str = "9:16", font_size: int 
     for i in range(0, len(lines), 2):
         chunks.append("\n".join(lines[i : i + 2]))
     return chunks or [text]
+
+
+
+def hex_to_ass(color_hex: str, default_alpha: str = "00") -> str:
+    h = (color_hex or "").strip().lstrip("#")
+    if len(h) == 6:
+        r, g, b = h[0:2], h[2:4], h[4:6]
+        return f"&H{default_alpha}{b}{g}{r}".upper()
+    if len(h) == 8:
+        r, g, b, a = h[0:2], h[2:4], h[4:6], h[6:8]
+        ass_a = f"{255 - int(a, 16):02X}"
+        return f"&H{ass_a}{b}{g}{r}".upper()
+    return f"&H{default_alpha}FFFFFF"
+
+
+def fmt_ass_time(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def write_ass_file(
+    ass_path: str,
+    chunks_with_times: list,
+    tw: int,
+    th: int,
+    font_key: str,
+    font_size: int,
+    color_hex: str,
+    bg_hex: str,
+    sub_x: float,
+    sub_y: float,
+):
+    f_info = FONT_MAP.get(font_key, ("Padauk", "bold", "normal", 0))
+    if isinstance(f_info, str):
+        f_name, f_weight, f_style, f_space = f_info, "normal", "normal", 0
+    else:
+        f_name, f_weight, f_style, f_space = f_info
+    bold_flag = -1 if f_weight == "bold" else 0
+    ital_flag = -1 if f_style == "italic" else 0
+    spacing_px = max(0, f_space // 400)
+    scaled_sz = max(20, int(round(font_size * (tw / 460.0))))
+    primary_c = hex_to_ass(color_hex, "00")
+    no_bg = not bg_hex or bg_hex.lower() in ("none", "transparent")
+    if no_bg:
+        b_style = 1
+        outline_px = 3
+        shadow_px = 1
+        out_c = "&H00000000"
+        back_c = "&H80000000"
+    else:
+        b_style = 3
+        outline_px = 8
+        shadow_px = 0
+        ass_bg = hex_to_ass(bg_hex, "48")
+        out_c = ass_bg
+        back_c = ass_bg
+
+    px = int(max(40, min(tw - 40, tw * float(sub_x))))
+    py = int(max(30, min(th - 30, th * float(sub_y))))
+
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {tw}\n"
+        f"PlayResY: {th}\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,{f_name},{scaled_sz},{primary_c},&H000000FF,{out_c},{back_c},"
+        f"{bold_flag},{ital_flag},0,0,100,100,{spacing_px},0,{b_style},{outline_px},{shadow_px},5,20,20,20,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    events = []
+    for txt, st_t, en_t in chunks_with_times:
+        clean_t = txt.replace("\\", "\\\\").replace("{", "").replace("}", "").replace("\n", "\\N")
+        events.append(f"Dialogue: 0,{fmt_ass_time(st_t)},{fmt_ass_time(en_t)},Default,,0,0,0,,{{\pos({px},{py})}}{clean_t}")
+    Path(ass_path).write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
 def render_subtitle_png(
@@ -959,22 +1065,24 @@ def analyze_status(job_id: str):
 
 
 async def build_smart_cut_video(in_vid: str, vid_dur: float, target_dur: float, workdir: str) -> str:
-    clip_len = 3.5
-    num_clips = max(4, min(36, int(target_dur / clip_len) + 1))
+    clip_len = max(3.5, target_dur / 18.0) if target_dur > 63 else 3.5
+    num_clips = max(4, min(18, int(target_dur / clip_len) + 1))
     usable_dur = max(vid_dur - clip_len - 1.0, 1.0)
     step = usable_dur / num_clips
+    sem = asyncio.Semaphore(4)
 
-    cut_paths = []
-    for i in range(num_clips):
+    async def cut_one(i: int) -> str:
         start_t = min(i * step, usable_dur)
         seg_out = os.path.join(workdir, f"cut_{i}.mp4")
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.2f}", "-i", in_vid,
-            "-t", f"{clip_len:.2f}", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-an", seg_out,
+            "-t", f"{clip_len:.2f}", "-c:v", "copy", "-avoid_negative_ts", "make_zero", "-an", seg_out,
         ]
-        await asyncio.to_thread(subprocess.run, cmd, check=True)
-        cut_paths.append(seg_out)
+        async with sem:
+            await asyncio.to_thread(subprocess.run, cmd, check=True)
+        return seg_out
 
+    cut_paths = await asyncio.gather(*(cut_one(i) for i in range(num_clips)))
     concat_txt = os.path.join(workdir, "cuts.txt")
     with open(concat_txt, "w", encoding="utf-8") as f:
         for cp in cut_paths:
@@ -1026,36 +1134,35 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
                     all_chunks.extend(split_subtitle_chunks(line_text, req.aspect_ratio, req.font_size))
                 total_ch = sum(max(1, len(c.replace("\n", ""))) for c in all_chunks) or 1
                 cur_t = 0.0
-                for c_idx, ch_txt in enumerate(all_chunks):
+                for ch_txt in all_chunks:
                     ch_dur = tts_dur * (max(1, len(ch_txt.replace("\n", ""))) / total_ch)
-                    sub_p = os.path.join(workdir, f"sub_c_{c_idx}.png")
-                    await asyncio.to_thread(
-                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color, req.sub_bg
-                    )
-                    seg_subs.append(sub_p)
+                    seg_subs.append(ch_txt)
                     timings.append((cur_t, cur_t + ch_dur))
                     cur_t += ch_dur
         else:
             if not lines:
                 raise RuntimeError("စာသား (Lines) အရင်ထုတ်ပါ (သို့မဟုတ် ကိုယ်ပိုင်အသံ ထည့်ပါ)။")
             RECAP_JOBS[job_id]["message"] = f"🎙️ နူးညံ့အသက်ပါတဲ့ အသံနဲ့ စာတန်းထိုး ({len(lines)} ပိုင်း) ဖန်တီးနေပါတယ်..."
+            tts_sem = asyncio.Semaphore(8)
+
+            async def build_line_tts(idx: int, line_text: str):
+                mp3_p = os.path.join(workdir, f"tts_{idx}.mp3")
+                async with tts_sem:
+                    await synth_tts(line_text, req.voice, mp3_p, req.voice_speed, req.voice_pitch, req.elevenlabs_key, apply_eq=False)
+                d = await asyncio.to_thread(get_duration, mp3_p)
+                chunks = split_subtitle_chunks(line_text, req.aspect_ratio, req.font_size)
+                return mp3_p, d, chunks
+
+            results = await asyncio.gather(*(build_line_tts(idx, lt) for idx, lt in enumerate(lines)))
             seg_mp3s = []
             cur_t = 0.0
-            for idx, line_text in enumerate(lines):
-                mp3_p = os.path.join(workdir, f"tts_{idx}.mp3")
-                await synth_tts(line_text, req.voice, mp3_p, req.voice_speed, req.voice_pitch, req.elevenlabs_key)
-                d = await asyncio.to_thread(get_duration, mp3_p)
+            for mp3_p, d, chunks in results:
                 seg_mp3s.append(mp3_p)
-                chunks = split_subtitle_chunks(line_text, req.aspect_ratio, req.font_size)
-                total_ch = sum(max(1, len(c.replace("\n", ""))) for c in chunks) or 1
+                total_ch = sum(max(1, len(ch_txt.replace("\n", ""))) for ch_txt in chunks) or 1
                 sub_t = cur_t
-                for c_idx, ch_txt in enumerate(chunks):
+                for ch_txt in chunks:
                     ch_dur = d * (max(1, len(ch_txt.replace("\n", ""))) / total_ch)
-                    sub_p = os.path.join(workdir, f"sub_{idx}_{c_idx}.png")
-                    await asyncio.to_thread(
-                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color, req.sub_bg
-                    )
-                    seg_subs.append(sub_p)
+                    seg_subs.append(ch_txt)
                     timings.append((sub_t, sub_t + ch_dur))
                     sub_t += ch_dur
                 cur_t += d
@@ -1064,10 +1171,17 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
             with open(tts_concat, "w", encoding="utf-8") as f:
                 for mp3_p in seg_mp3s:
                     f.write(f"file '{mp3_p}'\n")
+            raw_tts = os.path.join(workdir, "recap_tts_raw.mp3")
             tts_mp3 = os.path.join(workdir, "recap_tts.mp3")
             await asyncio.to_thread(
                 subprocess.run,
-                ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", tts_concat, "-c", "copy", tts_mp3],
+                ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", tts_concat, "-c", "copy", raw_tts],
+                check=True,
+            )
+            af_eq = "highpass=f=85,lowpass=f=9500,equalizer=f=220:width_type=h:width=160:g=3,acompressor=threshold=-18dB:ratio=2.8:attack=10:release=120"
+            await asyncio.to_thread(
+                subprocess.run,
+                ["ffmpeg", "-y", "-i", raw_tts, "-af", af_eq, "-b:a", "128k", tts_mp3],
                 check=True,
             )
             tts_dur = cur_t
@@ -1129,7 +1243,7 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
         else:
             format_filter = f"[0:v]{base_chain},setsar=1[base]"
 
-        inputs = ["-i", source_vid, "-i", tts_mp3]
+        inputs = ["-fflags", "+genpts", "-i", source_vid, "-i", tts_mp3]
         filter_parts = [format_filter]
         cur_v = "[base]"
         next_idx = 2
@@ -1164,17 +1278,22 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
             )
             cur_v = f"[eb_out{b_idx}]"
 
-        for idx, (sub_p, (st_t, en_t)) in enumerate(zip(seg_subs, timings)):
-            inputs.extend(["-i", sub_p])
-            out_lbl = f"[sv{idx}]"
-            sx = max(0.10, min(0.90, float(req.sub_x)))
-            sy = max(0.08, min(0.90, float(req.sub_y)))
-            filter_parts.append(
-                f"{cur_v}[{next_idx}:v]overlay=max(10\,min(W-w-10\,W*{sx:.3f}-w/2)):"
-                f"max(10\,min(H-h-10\,H*{sy:.3f}-h/2)):enable='between(t,{st_t:.2f},{en_t:.2f})'{out_lbl}"
+        if seg_subs:
+            ass_file = os.path.join(workdir, "subs.ass")
+            if req.aspect_ratio in ("9:16", "16:9", "1:1"):
+                out_w, out_h = tw, th
+            else:
+                vw, vh = await asyncio.to_thread(get_video_dims, source_vid)
+                out_w = min(max_dim, vw)
+                out_h = int(round(vh * (out_w / float(vw)) / 2) * 2)
+            chunks_timed = [(txt, st_t, en_t) for txt, (st_t, en_t) in zip(seg_subs, timings)]
+            write_ass_file(
+                ass_file, chunks_timed, out_w, out_h,
+                req.font_family, req.font_size, req.sub_color, req.sub_bg, req.sub_x, req.sub_y
             )
-            cur_v = out_lbl
-            next_idx += 1
+            esc_ass = ass_file.replace("\\", "/").replace(":", "\\:")
+            filter_parts.append(f"{cur_v}ass='{esc_ass}'[subv]")
+            cur_v = "[subv]"
 
         if proj.get("logo_path") and os.path.exists(proj["logo_path"]):
             inputs.extend(["-i", proj["logo_path"]])
