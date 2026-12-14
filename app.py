@@ -71,8 +71,14 @@ LANG_NAMES = {
 FONT_MAP = {
     "padauk_bold": "Padauk Bold",
     "padauk": "Padauk",
-    "noto_sans": "Noto Sans Myanmar Bold",
-    "noto_serif": "Noto Serif Myanmar Bold",
+    "padauk_book": "Padauk Book",
+    "padauk_book_bold": "Padauk Book Bold",
+    "noto_sans": "Noto Sans Myanmar",
+    "noto_sans_bold": "Noto Sans Myanmar Bold",
+    "noto_serif": "Noto Serif Myanmar",
+    "noto_serif_bold": "Noto Serif Myanmar Bold",
+    "padauk_italic": "Padauk Italic",
+    "noto_sans_italic": "Noto Sans Myanmar Italic",
 }
 
 ASPECT_MAP = {
@@ -148,10 +154,19 @@ class ExportReq(BaseModel):
     trim_start: float = 0.0
     trim_end: float = 0.0
     sub_pos: str = "bottom"
+    sub_x: float = 0.50
+    sub_y: float = 0.78
     zoom: float = 1.0
     rotate: int = 0
     fade_io: bool = False
+    blur_eraser: str = "none"
+    blur_x: float = 0.50
+    blur_y: float = 0.84
+    blur_w: float = 0.75
+    blur_h: float = 0.14
     logo_pos: str = "top_right"
+    logo_x: float = 0.86
+    logo_y: float = 0.12
     logo_size: int = 90
     watermark: str = ""
     lines: Optional[List[str]] = None
@@ -418,10 +433,11 @@ def render_subtitle_png(
     font_name = FONT_MAP.get(font_key, "Padauk Bold")
     sz = max(14, min(40, int(font_size)))
     col = color_hex if re.match(r"^#[0-9A-Fa-f]{6}$", color_hex or "") else "#FFFFFF"
+    bg_hex = "#FFFFFFDC" if col.upper() in ("#111827", "#000000") else "#000000A8"
     markup = f'<span font_desc="{font_name} {sz}" foreground="{col}">{safe_text}</span>'
     subprocess.run(
         [
-            "pango-view", "--no-display", "--markup", "--background=#000000A8",
+            "pango-view", "--no-display", "--markup", f"--background={bg_hex}",
             "--margin=10", f"--width={width_pt}", "--align=center",
             "--output", out_png, "-t", markup,
         ],
@@ -1036,12 +1052,44 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
         cur_v = "[base]"
         next_idx = 2
 
+        # Watermark / Hard-Sub Blur Eraser (Auto or Manual)
+        eraser_boxes = []
+        if req.blur_eraser == "auto_sub":
+            eraser_boxes.append((0.50, 0.84, 0.84, 0.16))
+        elif req.blur_eraser == "auto_logo_tr":
+            eraser_boxes.append((0.86, 0.10, 0.24, 0.14))
+        elif req.blur_eraser == "auto_both":
+            eraser_boxes.append((0.50, 0.84, 0.84, 0.16))
+            eraser_boxes.append((0.86, 0.10, 0.24, 0.14))
+        elif req.blur_eraser == "manual":
+            eraser_boxes.append((
+                max(0.05, min(0.95, float(req.blur_x))),
+                max(0.05, min(0.95, float(req.blur_y))),
+                max(0.08, min(0.96, float(req.blur_w))),
+                max(0.05, min(0.45, float(req.blur_h))),
+            ))
+
+        for b_idx, (bx, by, bw, bh) in enumerate(eraser_boxes):
+            filter_parts.append(
+                f"{cur_v}split=2[eb_m{b_idx}][eb_c{b_idx}];"
+                f"[eb_c{b_idx}]crop=trunc(iw*{bw:.3f}/2)*2:trunc(ih*{bh:.3f}/2)*2:"
+                f"max(0\,min(iw-iw*{bw:.3f}\,iw*{bx:.3f}-iw*{bw:.3f}/2)):"
+                f"max(0\,min(ih-ih*{bh:.3f}\,ih*{by:.3f}-ih*{bh:.3f}/2)),"
+                f"boxblur=14:4[eb_b{b_idx}];"
+                f"[eb_m{b_idx}][eb_b{b_idx}]overlay="
+                f"max(0\,min(W-w\,W*{bx:.3f}-w/2)):"
+                f"max(0\,min(H-h\,H*{by:.3f}-h/2))[eb_out{b_idx}]"
+            )
+            cur_v = f"[eb_out{b_idx}]"
+
         for idx, (sub_p, (st_t, en_t)) in enumerate(zip(seg_subs, timings)):
             inputs.extend(["-i", sub_p])
             out_lbl = f"[sv{idx}]"
-            sub_y = "40" if req.sub_pos == "top" else ("(H-h)/2" if req.sub_pos == "middle" else "H-h-40")
+            sx = max(0.10, min(0.90, float(req.sub_x)))
+            sy = max(0.08, min(0.90, float(req.sub_y)))
             filter_parts.append(
-                f"{cur_v}[{next_idx}:v]overlay=(W-w)/2:{sub_y}:enable='between(t,{st_t:.2f},{en_t:.2f})'{out_lbl}"
+                f"{cur_v}[{next_idx}:v]overlay=max(10\,min(W-w-10\,W*{sx:.3f}-w/2)):"
+                f"max(10\,min(H-h-10\,H*{sy:.3f}-h/2)):enable='between(t,{st_t:.2f},{en_t:.2f})'{out_lbl}"
             )
             cur_v = out_lbl
             next_idx += 1
@@ -1055,7 +1103,12 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
                 "bottom_left": "20:H-h-20",
                 "bottom_right": "W-w-20:H-h-20",
             }
-            pos_xy = pos_map.get(req.logo_pos, "W-w-20:20")
+            if req.logo_pos == "custom":
+                lx = max(0.05, min(0.95, float(req.logo_x)))
+                ly = max(0.05, min(0.95, float(req.logo_y)))
+                pos_xy = f"max(10\,min(W-w-10\,W*{lx:.3f}-w/2)):max(10\,min(H-h-10\,H*{ly:.3f}-h/2))"
+            else:
+                pos_xy = pos_map.get(req.logo_pos, "W-w-20:20")
             filter_parts.append(f"[{next_idx}:v]scale={lsz}:-1[lg];{cur_v}[lg]overlay={pos_xy}[lgv]")
             cur_v = "[lgv]"
             next_idx += 1
