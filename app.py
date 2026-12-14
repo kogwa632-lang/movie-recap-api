@@ -129,6 +129,14 @@ class AnalyzeReq(BaseModel):
     script_text: str = ""
 
 
+class VoicePreviewReq(BaseModel):
+    voice: str = "nilar_soft"
+    voice_pitch: float = 1.0
+    voice_speed: float = 1.0
+    text: str = "မင်္ဂလာပါ၊ ဒီနေ့တော့ စိတ်ဝင်စားစရာ ဇာတ်ကားကောင်းလေးတစ်ကားကို ပြောပြပေးပါမယ်။"
+    elevenlabs_key: str = ""
+
+
 class TranscriptReq(BaseModel):
     gemini_key: str
     language: str = "my"
@@ -219,9 +227,18 @@ def call_gemini(gemini_key: str, parts: list) -> str:
 
 
 def call_openai(openai_key: str, prompt: str) -> str:
-    url = "https://api.openai.com/v1/chat/completions"
+    k = openai_key.strip()
+    if k.startswith("gsk_"):
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        model = "llama-3.3-70b-versatile"
+    elif k.startswith("sk-or-"):
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        model = "meta-llama/llama-3.3-70b-instruct:free"
+    else:
+        url = "https://api.openai.com/v1/chat/completions"
+        model = "gpt-4o-mini"
     payload = {
-        "model": "gpt-4o-mini",
+        "model": model,
         "messages": [
             {"role": "system", "content": "You are a warm, expressive human movie storyteller and translator. Always respond with valid JSON."},
             {"role": "user", "content": prompt},
@@ -307,14 +324,38 @@ def parse_json_text(raw: str):
     return json.loads(cleaned)
 
 
-async def synth_tts(text: str, voice_key: str, out_mp3: str, extra_speed: float = 1.0, extra_pitch: float = 1.0):
+async def synth_tts(text: str, voice_key: str, out_mp3: str, extra_speed: float = 1.0, extra_pitch: float = 1.0, elevenlabs_key: str = ""):
+    if elevenlabs_key and elevenlabs_key.strip():
+        def _el_tts():
+            el_voice = "pNInz6obpgDQGcFmaJgB" if "thiha" in voice_key or "male" in voice_key or "elder" in voice_key else "21m00Tcm4TlvDq8ikWAM"
+            r = requests.post(
+                f"https://api.elevenlabs.io/v1/text-to-speech/{el_voice}",
+                headers={"xi-api-key": elevenlabs_key.strip(), "Content-Type": "application/json"},
+                json={"text": text, "model_id": "eleven_multilingual_v2", "voice_settings": {"stability": 0.45, "similarity_boost": 0.78}},
+                timeout=45,
+            )
+            r.raise_for_status()
+            Path(out_mp3).write_bytes(r.content)
+        await asyncio.to_thread(_el_tts)
+        return
+
     voice_name, base_rate, base_pitch = VOICE_MAP.get(voice_key, VOICE_MAP["nilar_soft"])
     rate_pct = int(base_rate + (extra_speed - 1.0) * 100)
     pitch_hz = int(base_pitch + (extra_pitch - 1.0) * 100)
     rate_str = f"{rate_pct:+d}%"
     pitch_str = f"{pitch_hz:+d}Hz"
+    raw_mp3 = out_mp3 + ".raw.mp3"
     comm = edge_tts.Communicate(text=text, voice=voice_name, rate=rate_str, pitch=pitch_str)
-    await comm.save(out_mp3)
+    await comm.save(raw_mp3)
+    # Warm Studio Mic EQ + compression + trim dead air
+    af = "highpass=f=85,lowpass=f=9500,equalizer=f=220:width_type=h:width=160:g=3,acompressor=threshold=-18dB:ratio=2.8:attack=10:release=120"
+    await asyncio.to_thread(
+        subprocess.run,
+        ["ffmpeg", "-y", "-i", raw_mp3, "-af", af, "-b:a", "128k", out_mp3],
+        check=True,
+    )
+    if os.path.exists(raw_mp3):
+        os.remove(raw_mp3)
 
 
 def get_duration(media_path: str) -> float:
@@ -482,6 +523,14 @@ def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key:
 @app.get("/")
 def health_check():
     return {"status": "ok", "service": "PENO AI STUDIO PRO v5"}
+
+@app.post("/voice_preview")
+async def voice_preview(req: VoicePreviewReq):
+    workdir = tempfile.mkdtemp(prefix="peno_vp_")
+    out_mp3 = os.path.join(workdir, "preview.mp3")
+    await synth_tts(req.text[:220], req.voice, out_mp3, req.voice_speed, req.voice_pitch, req.elevenlabs_key)
+    return FileResponse(out_mp3, media_type="audio/mpeg", background=BackgroundTask(cleanup_dir, workdir))
+
 
 
 async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
@@ -967,7 +1016,7 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
             cur_t = 0.0
             for idx, line_text in enumerate(lines):
                 mp3_p = os.path.join(workdir, f"tts_{idx}.mp3")
-                await synth_tts(line_text, req.voice, mp3_p, req.voice_speed, req.voice_pitch)
+                await synth_tts(line_text, req.voice, mp3_p, req.voice_speed, req.voice_pitch, req.elevenlabs_key)
                 d = await asyncio.to_thread(get_duration, mp3_p)
                 seg_mp3s.append(mp3_p)
                 chunks = split_subtitle_chunks(line_text, req.aspect_ratio, req.font_size)
