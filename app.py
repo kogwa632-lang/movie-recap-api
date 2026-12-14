@@ -120,6 +120,10 @@ class ImportUrlReq(BaseModel):
     url: str
 
 
+class VideoSearchReq(BaseModel):
+    query: str
+
+
 class AnalyzeReq(BaseModel):
     gemini_key: str = ""
     openai_key: str = ""
@@ -818,32 +822,80 @@ def generate_download(job_id: str):
     return FileResponse(job["out_mp4"], media_type="video/mp4", filename="peno_ai_video.mp4")
 
 
+
+@app.post("/video_search")
+async def video_search(req: VideoSearchReq):
+    q = (req.query or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="ရှာဖွေလိုသော စာသား ရိုက်ထည့်ပါ။")
+    cmd = [
+        "yt-dlp", "--flat-playlist", "--dump-json", "--no-warnings",
+        "--no-check-certificate", f"ytsearch10:{q}"
+    ]
+    try:
+        res = await asyncio.to_thread(
+            subprocess.run, cmd, capture_output=True, text=True, timeout=30
+        )
+        items = []
+        for line in (res.stdout or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                vid_url = obj.get("webpage_url") or obj.get("url") or ""
+                if vid_url and not vid_url.startswith("http"):
+                    vid_url = f"https://www.youtube.com/watch?v={vid_url}"
+                thumbs = obj.get("thumbnails") or []
+                thumb = thumbs[-1].get("url") if thumbs else (obj.get("thumbnail") or "")
+                items.append({
+                    "title": obj.get("title") or "Untitled Video",
+                    "url": vid_url,
+                    "duration": int(obj.get("duration") or 0),
+                    "channel": obj.get("uploader") or obj.get("channel") or "",
+                    "thumb": thumb,
+                })
+            except Exception:
+                continue
+        return {"results": items}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Search Error: {str(e)}")
+
+
 @app.post("/project_import_url")
 async def project_import_url(req: ImportUrlReq):
     url = req.url.strip()
-    if not url.startswith("http"):
-        raise HTTPException(status_code=400, detail="Link မှားယွင်းနေပါသည်။")
+    if not url:
+        raise HTTPException(status_code=400, detail="Link ထည့်ပေးပါ။")
     workdir = tempfile.mkdtemp(prefix="peno_proj_")
     out_tpl = os.path.join(workdir, "input.%(ext)s")
     try:
-        cmd = [
-            "yt-dlp", "--no-playlist",
-            "-f", "mp4/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
-            "--merge-output-format", "mp4",
-            "-o", out_tpl, url,
-        ]
-        await asyncio.to_thread(subprocess.run, cmd, check=True, capture_output=True, text=True)
-        files = [f for f in os.listdir(workdir) if f.startswith("input.")]
+        res = await asyncio.to_thread(
+            subprocess.run,
+            [
+                "yt-dlp", "--no-playlist", "--no-check-certificate",
+                "--user-agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+                "-f", "b[ext=mp4]/bv*+ba/b",
+                "--merge-output-format", "mp4",
+                "-o", out_tpl, url,
+            ],
+            capture_output=True, text=True, timeout=180,
+        )
+        if res.returncode != 0:
+            err_lines = [l.strip() for l in (res.stderr or "").splitlines() if l.strip()]
+            err_msg = err_lines[-1] if err_lines else "Download failed"
+            raise RuntimeError(err_msg)
+        files = [f for f in os.listdir(workdir) if f.startswith("input.") and not f.endswith(".part")]
         if not files:
-            raise RuntimeError("ဗီဒီယို Download ဆွဲမရပါ။")
+            raise RuntimeError("ဗီဒီယို Download မရပါ။")
         in_vid = os.path.join(workdir, files[0])
         dur = await asyncio.to_thread(get_duration, in_vid)
         proj_id = uuid.uuid4().hex[:12]
-        PROJECTS[proj_id] = {"workdir": workdir, "in_vid": in_vid, "duration": dur, "title": url.split("/")[-1][:32] or "Imported Video", "lines": [], "custom_audio": None, "logo_path": None}
-        return {"project_id": proj_id, "duration": round(dur, 1), "title": PROJECTS[proj_id]["title"]}
+        PROJECTS[proj_id] = {"workdir": workdir, "in_vid": in_vid, "duration": dur, "title": url[:42], "lines": [], "custom_audio": None, "logo_path": None}
+        return {"project_id": proj_id, "duration": round(dur, 1), "title": url[:42]}
     except Exception as e:
         cleanup_dir(workdir)
-        raise HTTPException(status_code=400, detail=f"Link မှ ဗီဒီယို ယူမရပါ: {str(e)[:150]}")
+        raise HTTPException(status_code=400, detail=f"Link မှ ဗီဒီယို ယူမရပါ: {str(e)}")
 
 
 @app.post("/recap_upload_init")
