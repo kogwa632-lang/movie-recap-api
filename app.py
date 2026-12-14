@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import re
+import unicodedata
 import shutil
 import subprocess
 import tempfile
@@ -30,13 +31,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Natural, soft, human-like neural voices across languages
 VOICE_MAP = {
-    "nilar_normal": ("my-MM-NilarNeural", 15, 0),
-    "nilar_fast": ("my-MM-NilarNeural", 28, 10),
-    "thiha_normal": ("my-MM-ThihaNeural", 15, 0),
-    "thiha_deep": ("my-MM-ThihaNeural", 5, -20),
-    "kid": ("my-MM-NilarNeural", 20, 28),
-    "elder": ("my-MM-ThihaNeural", -5, -30),
+    # Burmese (gentle, natural human pacing)
+    "nilar_soft": ("my-MM-NilarNeural", 4, 2),
+    "nilar_normal": ("my-MM-NilarNeural", 8, 0),
+    "nilar_fast": ("my-MM-NilarNeural", 16, 4),
+    "thiha_soft": ("my-MM-ThihaNeural", 3, -4),
+    "thiha_normal": ("my-MM-ThihaNeural", 8, 0),
+    "thiha_deep": ("my-MM-ThihaNeural", 0, -14),
+    "kid": ("my-MM-NilarNeural", 12, 22),
+    "elder": ("my-MM-ThihaNeural", -6, -22),
+    # English
+    "en_female": ("en-US-AvaNeural", 2, 0),
+    "en_male": ("en-US-AndrewNeural", 2, -2),
+    # Thai
+    "th_female": ("th-TH-PremwadeeNeural", 4, 0),
+    "th_male": ("th-TH-NiwatNeural", 4, -2),
+    # Chinese
+    "zh_female": ("zh-CN-XiaoxiaoNeural", 4, 0),
+    "zh_male": ("zh-CN-YunxiNeural", 4, -2),
+    # Japanese
+    "ja_female": ("ja-JP-NanamiNeural", 4, 0),
+    "ja_male": ("ja-JP-KeitaNeural", 4, -2),
+    # Korean
+    "ko_female": ("ko-KR-SunHiNeural", 4, 0),
+    "ko_male": ("ko-KR-InJoonNeural", 4, -2),
+}
+
+LANG_NAMES = {
+    "my": "Burmese (မြန်မာဘာသာ)",
+    "en": "English",
+    "th": "Thai (ภาษาไทย)",
+    "zh": "Chinese (中文)",
+    "ja": "Japanese (日本語)",
+    "ko": "Korean (한국어)",
 }
 
 FONT_MAP = {
@@ -55,6 +84,7 @@ ASPECT_MAP = {
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024  # 10GB
 RECAP_JOBS = {}
 GEN_JOBS = {}
+ANALYZE_JOBS = {}
 UPLOADS = {}
 PROJECTS = {}
 
@@ -63,9 +93,10 @@ class GenerateReq(BaseModel):
     prompt: str
     gemini_key: str = ""
     openai_key: str = ""
-    ai_provider: str = "gemini"  # gemini or openai
+    ai_provider: str = "gemini"
     pollinations_key: str = ""
-    voice: str = "thiha_normal"
+    voice: str = "thiha_soft"
+    language: str = "my"
     aspect_ratio: str = "9:16"
     scene_count: int = 8
     font_family: str = "padauk_bold"
@@ -87,11 +118,17 @@ class AnalyzeReq(BaseModel):
     openai_key: str = ""
     ai_provider: str = "gemini"
     mode: str = "recap"
+    language: str = "my"
     script_text: str = ""
 
 
+class TranscriptReq(BaseModel):
+    gemini_key: str
+    language: str = "my"
+
+
 class ExportReq(BaseModel):
-    voice: str = "nilar_fast"
+    voice: str = "nilar_soft"
     voice_pitch: float = 1.0
     voice_speed: float = 1.0
     use_custom_audio: bool = False
@@ -110,6 +147,10 @@ class ExportReq(BaseModel):
     video_speed: float = 1.05
     trim_start: float = 0.0
     trim_end: float = 0.0
+    sub_pos: str = "bottom"
+    zoom: float = 1.0
+    rotate: int = 0
+    fade_io: bool = False
     logo_pos: str = "top_right"
     logo_size: int = 90
     watermark: str = ""
@@ -119,6 +160,20 @@ class ExportReq(BaseModel):
 def cleanup_dir(path: str):
     if path:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def natural_style_rules(lang_code: str) -> str:
+    lang_label = LANG_NAMES.get(lang_code, "Burmese")
+    if lang_code == "my":
+        return (
+            "Write in warm, natural, spoken conversational Burmese (စကားပြောဟန် သဘာဝကျကျ နူးညံ့ပြီး အသက်ပါစွာ). "
+            "Sound like a real human storyteller talking smoothly to a friend—NOT robotic, NOT stiff bookish textbook style. "
+            "Use natural spoken endings (တယ်, ပါတယ်, နော်, ပေါ့, တာပဲ) and smooth flow words (အဲဒီနောက်မှာတော့, တကယ်တော့, ဒါပေမဲ့, ဘယ်လိုဖြစ်မလဲဆိုတော့)."
+        )
+    return (
+        f"Write in warm, natural, spoken conversational {lang_label}. "
+        "Sound like an expressive, gentle human storyteller speaking smoothly—never robotic or overly formal."
+    )
 
 
 def call_gemini(gemini_key: str, parts: list) -> str:
@@ -152,7 +207,7 @@ def call_openai(openai_key: str, prompt: str) -> str:
     payload = {
         "model": "gpt-4o-mini",
         "messages": [
-            {"role": "system", "content": "You are a helpful Burmese movie recap scriptwriter. Always respond with valid JSON."},
+            {"role": "system", "content": "You are a warm, expressive human movie storyteller and translator. Always respond with valid JSON."},
             {"role": "user", "content": prompt},
         ],
         "response_format": {"type": "json_object"},
@@ -237,7 +292,7 @@ def parse_json_text(raw: str):
 
 
 async def synth_tts(text: str, voice_key: str, out_mp3: str, extra_speed: float = 1.0, extra_pitch: float = 1.0):
-    voice_name, base_rate, base_pitch = VOICE_MAP.get(voice_key, VOICE_MAP["thiha_normal"])
+    voice_name, base_rate, base_pitch = VOICE_MAP.get(voice_key, VOICE_MAP["nilar_soft"])
     rate_pct = int(base_rate + (extra_speed - 1.0) * 100)
     pitch_hz = int(base_pitch + (extra_pitch - 1.0) * 100)
     rate_str = f"{rate_pct:+d}%"
@@ -268,6 +323,89 @@ def has_audio_stream(media_path: str) -> bool:
     return bool(out)
 
 
+
+_MM_DEP = set(
+    [chr(c) for c in range(0x102B, 0x103F)]
+    + [chr(c) for c in range(0x1056, 0x105A)]
+    + [chr(c) for c in range(0x1062, 0x1065)]
+    + [chr(c) for c in range(0x1067, 0x106E)]
+    + [chr(c) for c in range(0x1071, 0x1075)]
+    + [chr(c) for c in range(0x1082, 0x108E)]
+    + ["\u108F"]
+    + [chr(c) for c in range(0x109A, 0x109E)]
+)
+
+
+def split_clusters(text: str) -> list:
+    clusters = []
+    i = 0
+    n = len(text)
+    while i < n:
+        buf = text[i]
+        i += 1
+        while i < n:
+            ch = text[i]
+            if ch == "\u1039":
+                buf += ch
+                i += 1
+                if i < n:
+                    buf += text[i]
+                    i += 1
+                continue
+            if unicodedata.combining(ch) != 0 or ch in _MM_DEP:
+                buf += ch
+                i += 1
+                continue
+            break
+        clusters.append(buf)
+    return clusters
+
+
+def split_subtitle_chunks(text: str, aspect_ratio: str = "9:16", font_size: int = 22) -> list:
+    text = " ".join((text or "").split()).strip()
+    if not text:
+        return []
+    is_wide = aspect_ratio in ("16:9", "original")
+    base_cpl = 26 if is_wide else 16
+    if font_size >= 26:
+        base_cpl = max(12, base_cpl - 4)
+    elif font_size <= 17:
+        base_cpl += 4
+
+    clusters = split_clusters(text)
+    lines = []
+    cur = []
+    for cl in clusters:
+        cur.append(cl)
+        if len(cur) >= base_cpl:
+            # try to break cleanly at last space or punctuation if within last 6 clusters
+            break_idx = None
+            for back in range(1, min(7, len(cur))):
+                c_prev = cur[-back]
+                if c_prev in (" ", "။", "၊", ".", ",", "!", "?", "。", "，"):
+                    break_idx = len(cur) - back + (0 if c_prev == " " else 1)
+                    break
+            if break_idx and break_idx >= 4:
+                line_str = "".join(cur[:break_idx]).strip()
+                if line_str:
+                    lines.append(line_str)
+                cur = cur[break_idx:]
+            else:
+                line_str = "".join(cur).strip()
+                if line_str:
+                    lines.append(line_str)
+                cur = []
+    if cur:
+        rem = "".join(cur).strip()
+        if rem:
+            lines.append(rem)
+
+    chunks = []
+    for i in range(0, len(lines), 2):
+        chunks.append("\n".join(lines[i : i + 2]))
+    return chunks or [text]
+
+
 def render_subtitle_png(
     text: str,
     out_png: str,
@@ -283,8 +421,8 @@ def render_subtitle_png(
     markup = f'<span font_desc="{font_name} {sz}" foreground="{col}">{safe_text}</span>'
     subprocess.run(
         [
-            "pango-view", "--no-display", "--markup", "--background=#000000B8",
-            "--margin=14", f"--width={width_pt}", "--align=center",
+            "pango-view", "--no-display", "--markup", "--background=#000000A8",
+            "--margin=10", f"--width={width_pt}", "--align=center",
             "--output", out_png, "-t", markup,
         ],
         check=True,
@@ -311,10 +449,10 @@ def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key:
             f"https://gen.pollinations.ai/image/{encoded}"
             f"?model=black-forest-labs/flux.1-schnell&width={w}&height={h}&nologo=true"
         )
-        headers = {"Authorization": f"Bearer {api_key.strip()}", "User-Agent": "PenoAIStudio/4.0"}
+        headers = {"Authorization": f"Bearer {api_key.strip()}", "User-Agent": "PenoAIStudio/5.0"}
     else:
         url = f"https://image.pollinations.ai/prompt/{encoded}?width={w}&height={h}&nologo=true"
-        headers = {"User-Agent": "PenoAIStudio/4.0"}
+        headers = {"User-Agent": "PenoAIStudio/5.0"}
 
     req = urllib.request.Request(url, headers=headers)
     try:
@@ -326,21 +464,22 @@ def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key:
 
 @app.get("/")
 def health_check():
-    return {"status": "ok", "service": "PENO AI STUDIO PRO v4"}
+    return {"status": "ok", "service": "PENO AI STUDIO PRO v5"}
 
 
 async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
     try:
         img_w, img_h, vid_w, vid_h, sub_pt = ASPECT_MAP.get(req.aspect_ratio, ASPECT_MAP["9:16"])
         sc_count = max(3, min(12, int(req.scene_count)))
+        style_rule = natural_style_rules(req.language)
 
         GEN_JOBS[job_id]["message"] = f"🤖 AI က ဇာတ်လမ်း ({sc_count} ခန်း) ရေးနေပါတယ်..."
         system_prompt = (
-            f"Create an engaging {sc_count}-scene Burmese video script for this topic: "
-            f"'{req.prompt}'. "
+            f"Create an engaging {sc_count}-scene video script for this topic: '{req.prompt}'. "
+            f"{style_rule} "
             f"Return a JSON object with key 'scenes', a list of {sc_count} objects. "
             "Each object must have: "
-            "'narration_my' (natural engaging Burmese voiceover, 1-2 sentences) and "
+            "'narration' (1-2 warm, natural spoken sentences in the target language) and "
             "'image_prompt' (detailed English visual prompt for AI image generation, cinematic, no text)."
         )
         if req.ai_provider == "openai" and req.openai_key.strip():
@@ -361,7 +500,7 @@ async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
         clip_paths = []
         total_sc = len(scenes)
         for idx, sc in enumerate(scenes):
-            narration = sc.get("narration_my", "").strip()
+            narration = (sc.get("narration") or sc.get("narration_my") or "").strip()
             img_prompt = sc.get("image_prompt", req.prompt).strip()
             if not narration:
                 continue
@@ -375,24 +514,42 @@ async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
             await asyncio.to_thread(fetch_pollinations_image, img_prompt, img_path, img_w, img_h, req.pollinations_key)
             await synth_tts(narration, req.voice, mp3_path)
             dur = await asyncio.to_thread(get_duration, mp3_path)
-            await asyncio.to_thread(render_subtitle_png, narration, sub_path, sub_pt, req.font_family, req.font_size)
+            chunks = split_subtitle_chunks(narration, req.aspect_ratio, req.font_size)
+            total_chars = sum(max(1, len(c.replace("\n", ""))) for c in chunks)
 
             frames = max(24, int(dur * 24) + 12)
-            vf = (
+            vf_parts = [
                 f"[0:v]scale={vid_w * 2}:{vid_h * 2}:force_original_aspect_ratio=increase,"
                 f"crop={vid_w * 2}:{vid_h * 2},"
                 f"zoompan=z='min(zoom+0.001,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-                f"d={frames}:s={vid_w}x{vid_h}:fps=24,setsar=1[bg];"
-                f"[bg][1:v]overlay=(W-w)/2:H-h-50[subv]"
-            )
-            inputs = ["-i", img_path, "-i", sub_path, "-i", mp3_path]
-            out_label = "[subv]"
-            aud_idx = "2:a"
+                f"d={frames}:s={vid_w}x{vid_h}:fps=24,setsar=1[bg]"
+            ]
+            inputs = ["-i", img_path]
+            cur_v = "[bg]"
+            next_i = 1
+            ct = 0.0
+            for c_idx, ch_txt in enumerate(chunks):
+                ch_dur = dur * (max(1, len(ch_txt.replace("\n", ""))) / total_chars)
+                t0, t1 = ct, ct + ch_dur
+                ct = t1
+                ch_png = os.path.join(workdir, f"sub_{idx}_{c_idx}.png")
+                await asyncio.to_thread(render_subtitle_png, ch_txt, ch_png, sub_pt, req.font_family, req.font_size)
+                inputs.extend(["-i", ch_png])
+                out_lbl = f"[sv{c_idx}]"
+                vf_parts.append(f"{cur_v}[{next_i}:v]overlay=(W-w)/2:H-h-50:enable='between(t,{t0:.2f},{t1:.2f})'{out_lbl}")
+                cur_v = out_lbl
+                next_i += 1
+
             if wm_png:
-                vf += ";[subv][2:v]overlay=W-w-20:20[wmv]"
-                inputs = ["-i", img_path, "-i", sub_path, "-i", wm_png, "-i", mp3_path]
-                out_label = "[wmv]"
-                aud_idx = "3:a"
+                inputs.extend(["-i", wm_png])
+                vf_parts.append(f"{cur_v}[{next_i}:v]overlay=W-w-20:20[wmv]")
+                cur_v = "[wmv]"
+                next_i += 1
+
+            inputs.extend(["-i", mp3_path])
+            aud_idx = f"{next_i}:a"
+            out_label = cur_v
+            vf = ";".join(vf_parts)
 
             ff_cmd = [
                 "ffmpeg", "-y", *inputs,
@@ -456,10 +613,10 @@ def generate_status(job_id: str):
 
 @app.get("/generate_download/{job_id}")
 def generate_download(job_id: str):
-    job = GEN_JOBS.pop(job_id, None)
+    job = GEN_JOBS.get(job_id)
     if not job or not job.get("out_mp4") or not os.path.exists(job["out_mp4"]):
         raise HTTPException(status_code=404, detail="ဗီဒီယို ဖိုင်မရှိပါ။")
-    return FileResponse(job["out_mp4"], media_type="video/mp4", filename="peno_ai_video.mp4", background=BackgroundTask(cleanup_dir, job["workdir"]))
+    return FileResponse(job["out_mp4"], media_type="video/mp4", filename="peno_ai_video.mp4")
 
 
 @app.post("/project_import_url")
@@ -557,72 +714,43 @@ async def project_upload_logo(project_id: str, file: UploadFile = File(...)):
     return {"status": "ok", "filename": file.filename}
 
 
-@app.post("/project_analyze/{project_id}")
-async def project_analyze(project_id: str, req: AnalyzeReq):
+
+def build_gemini_proxy(in_vid: str, vid_dur: float, workdir: str) -> str:
+    gemini_vid = os.path.join(workdir, "gemini_proxy.mp4")
+    if os.path.exists(gemini_vid) and os.path.getsize(gemini_vid) > 0:
+        return gemini_vid
+    cmd = ["ffmpeg", "-y"]
+    if vid_dur > 300:
+        cmd.extend(["-skip_frame", "nokey"])
+    fps_val = "0.5" if vid_dur > 3600 else ("1" if vid_dur > 1800 else ("2" if vid_dur > 300 else "4"))
+    cmd.extend([
+        "-i", in_vid,
+        "-vf", "scale=trunc(min(320\\,iw)/2)*2:-2",
+        "-r", fps_val,
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "36", "-threads", "0",
+        "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "24k",
+        gemini_vid,
+    ])
+    subprocess.run(cmd, check=True)
+    return gemini_vid
+
+
+@app.post("/project_transcript/{project_id}")
+async def project_transcript(project_id: str, req: TranscriptReq):
+    """Extracts spoken transcript + scene summary and generates a ready-to-copy ChatGPT/Gemini manual prompt."""
     proj = PROJECTS.get(project_id)
     if not proj:
-        raise HTTPException(status_code=404, detail="Project ရှာမတွေ့ပါ (ဖိုင်ပြန်တင်ပေးပါ)။")
-
-    # Option A: Generate/Format Recap lines from pasted text (using ChatGPT or Gemini or direct split)
-    if req.script_text.strip():
-        txt = req.script_text.strip()
-        if req.ai_provider == "openai" and req.openai_key.strip():
-            prompt = (
-                f"Turn or rewrite this story/script into engaging Burmese movie recap narration segments:\n\n{txt}\n\n"
-                "Return JSON with key 'lines': a list of objects each having 'text' (1-2 clear Burmese sentences)."
-            )
-            raw = await asyncio.to_thread(call_openai, req.openai_key, prompt)
-            data = parse_json_text(raw)
-            lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
-        elif req.gemini_key.strip():
-            prompt = (
-                f"Turn or rewrite this story/script into engaging Burmese movie recap narration segments:\n\n{txt}\n\n"
-                "Return JSON with key 'lines': a list of objects each having 'text' (1-2 clear Burmese sentences)."
-            )
-            raw = await asyncio.to_thread(call_gemini, req.gemini_key, [{"text": prompt}])
-            data = parse_json_text(raw)
-            lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
-        else:
-            # Direct line-by-line split if no API key needed for pasted text
-            lines = [l.strip() for l in re.split(r"[\n။]+", txt) if l.strip()]
-
-        if not lines:
-            raise HTTPException(status_code=500, detail="စာသား ထုတ်မရပါ။")
-        proj["lines"] = lines
-        return {"lines": lines}
-
-    # Option B: Watch video via Gemini File API
+        raise HTTPException(status_code=404, detail="Project ရှာမတွေ့ပါ။")
     if not req.gemini_key.strip():
-        raise HTTPException(status_code=400, detail="ဗီဒီယိုကြည့်ပြီး Recap ထုတ်ရန် Engine ထဲမှာ Gemini API Key ထည့်ပါ (သို့မဟုတ် စာသားတိုက်ရိုက်ထည့်ပါ)။")
-
+        raise HTTPException(status_code=400, detail="Transcript ထုတ်ရန် Engine ထဲမှာ Gemini API Key အရင်ထည့်ပါ။")
     in_vid = proj["in_vid"]
     vid_dur = proj["duration"]
     workdir = proj["workdir"]
-    gemini_vid = os.path.join(workdir, "gemini_proxy.mp4")
-
-    fps_val = "2" if vid_dur > 1800 else ("4" if vid_dur > 300 else "6")
-    await asyncio.to_thread(
-        subprocess.run,
-        [
-            "ffmpeg", "-y", "-i", in_vid,
-            "-vf", "scale=trunc(min(320\\,iw)/2)*2:-2", "-r", fps_val,
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35", "-threads", "1",
-            "-c:a", "aac", "-b:a", "32k", gemini_vid,
-        ],
-        check=True,
-    )
-
+    gemini_vid = await asyncio.to_thread(build_gemini_proxy, in_vid, vid_dur, workdir)
     file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, gemini_vid, "video/mp4")
-    seg_count = max(4, min(30, int(vid_dur // 20) + 2))
-    style_instruction = (
-        "dramatic Burmese movie recap narration (ဇာတ်လမ်းပြန်ပြောပြသလို စိတ်ဝင်စားဖွယ်)"
-        if req.mode == "recap"
-        else "natural Burmese dubbing/commentary matching the action"
-    )
     prompt = (
-        f"Watch this entire {vid_dur:.1f}-second video and write a full-length {style_instruction}. "
-        f"Return JSON with key 'lines': a list of {seg_count} Burmese narration segments covering start, middle, and climax/end. "
-        "Each item must have 'text' (1-2 clear, engaging Burmese sentences)."
+        f"Transcribe all spoken dialogue and briefly describe key visual scenes with timestamps for this {vid_dur:.1f}s video. "
+        "Return JSON with key 'transcript': a list of objects each having 'time' (e.g. '00:00-00:10') and 'text'."
     )
     raw = await asyncio.to_thread(
         call_gemini,
@@ -630,11 +758,111 @@ async def project_analyze(project_id: str, req: AnalyzeReq):
         [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}],
     )
     data = parse_json_text(raw)
-    lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
-    if not lines:
-        raise HTTPException(status_code=500, detail="Recap စာသား ထုတ်မရပါ။")
-    proj["lines"] = lines
-    return {"lines": lines}
+    items = data.get("transcript", [])
+    transcript_lines = [f"[{it.get('time', '')}] {it.get('text', '').strip()}" for it in items if it.get("text", "").strip()]
+    transcript_text = "\n".join(transcript_lines)
+    lang_label = LANG_NAMES.get(req.language, "Burmese (မြန်မာဘာသာ)")
+    style_rule = natural_style_rules(req.language)
+    manual_prompt = (
+        f"Translate and rewrite this video transcript into natural, expressive {lang_label} movie recap narration lines.\n"
+        f"{style_rule}\n"
+        "Output ONLY the narration lines, one per line, without timestamps or numbering.\n\n"
+        f"TRANSCRIPT:\n{transcript_text}"
+    )
+    return {"transcript": transcript_text, "manual_prompt": manual_prompt}
+
+
+async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
+    try:
+        style_rule = natural_style_rules(req.language)
+        lang_label = LANG_NAMES.get(req.language, "Burmese (မြန်မာဘာသာ)")
+
+        if req.script_text.strip():
+            txt = req.script_text.strip()
+            ANALYZE_JOBS[job_id]["message"] = "🤖 စာသားကို သဘာဝကျကျ ပြန်ပြင်/ဘာသာပြန်နေပါတယ်..."
+            if req.ai_provider == "openai" and req.openai_key.strip():
+                prompt = (
+                    f"Translate or rewrite this story/script into {lang_label} movie recap narration segments.\n"
+                    f"{style_rule}\n\n{txt}\n\n"
+                    "Return JSON with key 'lines': a list of objects each having 'text' (1-2 warm, natural spoken sentences)."
+                )
+                raw = await asyncio.to_thread(call_openai, req.openai_key, prompt)
+                data = parse_json_text(raw)
+                lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
+            elif req.gemini_key.strip() and not any(ord(c) >= 0x1000 and ord(c) <= 0x109F for c in txt[:60]):
+                prompt = (
+                    f"Translate or rewrite this story/script into {lang_label} movie recap narration segments.\n"
+                    f"{style_rule}\n\n{txt}\n\n"
+                    "Return JSON with key 'lines': a list of objects each having 'text' (1-2 warm, natural spoken sentences)."
+                )
+                raw = await asyncio.to_thread(call_gemini, req.gemini_key, [{"text": prompt}])
+                data = parse_json_text(raw)
+                lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
+            else:
+                lines = [l.strip() for l in re.split(r"[\n။]+", txt) if l.strip()]
+
+            if not lines:
+                raise RuntimeError("စာသား ထုတ်မရပါ။")
+            proj["lines"] = lines
+            ANALYZE_JOBS[job_id]["lines"] = lines
+            ANALYZE_JOBS[job_id]["status"] = "done"
+            ANALYZE_JOBS[job_id]["message"] = f"✅ စာသား {len(lines)} ပိုင်း ထုတ်ပြီးပါပြီ!"
+            return
+
+        if not req.gemini_key.strip():
+            raise RuntimeError("Engine ထဲမှာ Gemini API Key ထည့်ပါ (သို့မဟုတ် စာသားတိုက်ရိုက်ထည့်ပါ)။")
+
+        in_vid = proj["in_vid"]
+        vid_dur = proj["duration"]
+        workdir = proj["workdir"]
+        ANALYZE_JOBS[job_id]["message"] = "⏳ ဗီဒီယိုကို AI ဖတ်နိုင်အောင် အမြန်ပြင်ဆင်နေပါတယ်..."
+        gemini_vid = await asyncio.to_thread(build_gemini_proxy, in_vid, vid_dur, workdir)
+
+        ANALYZE_JOBS[job_id]["message"] = "🤖 AI က ဗီဒီယိုကြည့်ပြီး သဘာဝကျတဲ့ ဇာတ်ညွှန်း ရေးနေပါတယ်..."
+        file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, gemini_vid, "video/mp4")
+        seg_count = max(4, min(30, int(vid_dur // 20) + 2))
+        mode_desc = f"{lang_label} movie recap narration" if req.mode == "recap" else f"{lang_label} natural dubbing/commentary"
+        prompt = (
+            f"Watch this entire {vid_dur:.1f}-second video and write a full-length {mode_desc}. "
+            f"{style_rule} "
+            f"Return JSON with key 'lines': a list of {seg_count} segments covering start, middle, and climax/end. "
+            "Each item must have 'text' (1-2 warm, natural, smooth spoken sentences)."
+        )
+        raw = await asyncio.to_thread(
+            call_gemini,
+            req.gemini_key,
+            [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}],
+        )
+        data = parse_json_text(raw)
+        lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
+        if not lines:
+            raise RuntimeError("Recap စာသား ထုတ်မရပါ။")
+        proj["lines"] = lines
+        ANALYZE_JOBS[job_id]["lines"] = lines
+        ANALYZE_JOBS[job_id]["status"] = "done"
+        ANALYZE_JOBS[job_id]["message"] = f"✅ စာသား {len(lines)} ပိုင်း ထုတ်ပြီးပါပြီ!"
+    except Exception as e:
+        ANALYZE_JOBS[job_id]["status"] = "error"
+        ANALYZE_JOBS[job_id]["message"] = f"❌ Error: {str(e)}"
+
+
+@app.post("/project_analyze_start/{project_id}")
+async def project_analyze_start(project_id: str, req: AnalyzeReq):
+    proj = PROJECTS.get(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project ရှာမတွေ့ပါ (ဖိုင်ပြန်တင်ပေးပါ)။")
+    job_id = uuid.uuid4().hex[:12]
+    ANALYZE_JOBS[job_id] = {"status": "processing", "message": "⏳ စာသားထုတ်ခြင်း စတင်နေပါပြီ...", "lines": []}
+    asyncio.create_task(run_analyze_job(job_id, proj, req))
+    return {"job_id": job_id}
+
+
+@app.get("/analyze_status/{job_id}")
+def analyze_status(job_id: str):
+    job = ANALYZE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job ရှာမတွေ့ပါ။")
+    return {"status": job["status"], "message": job["message"], "lines": job.get("lines", [])}
 
 
 async def build_smart_cut_video(in_vid: str, vid_dur: float, target_dur: float, workdir: str) -> str:
@@ -700,31 +928,43 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
             tts_dur = await asyncio.to_thread(get_duration, tts_mp3)
 
             if lines:
-                per_d = tts_dur / len(lines)
-                for idx, line_text in enumerate(lines[:20]):
-                    sub_p = os.path.join(workdir, f"sub_{idx}.png")
+                all_chunks = []
+                for line_text in lines[:30]:
+                    all_chunks.extend(split_subtitle_chunks(line_text, req.aspect_ratio, req.font_size))
+                total_ch = sum(max(1, len(c.replace("\n", ""))) for c in all_chunks) or 1
+                cur_t = 0.0
+                for c_idx, ch_txt in enumerate(all_chunks):
+                    ch_dur = tts_dur * (max(1, len(ch_txt.replace("\n", ""))) / total_ch)
+                    sub_p = os.path.join(workdir, f"sub_c_{c_idx}.png")
                     await asyncio.to_thread(
-                        render_subtitle_png, line_text, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color
+                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color
                     )
                     seg_subs.append(sub_p)
-                    timings.append((idx * per_d, (idx + 1) * per_d))
+                    timings.append((cur_t, cur_t + ch_dur))
+                    cur_t += ch_dur
         else:
             if not lines:
-                raise RuntimeError("မြန်မာစာသား (Lines) အရင်ထုတ်ပါ (သို့မဟုတ် ကိုယ်ပိုင်အသံ ထည့်ပါ)။")
-            RECAP_JOBS[job_id]["message"] = f"🎙️ မြန်မာအသံနဲ့ စာတန်းထိုး ({len(lines)} ပိုင်း) ဖန်တီးနေပါတယ်..."
+                raise RuntimeError("စာသား (Lines) အရင်ထုတ်ပါ (သို့မဟုတ် ကိုယ်ပိုင်အသံ ထည့်ပါ)။")
+            RECAP_JOBS[job_id]["message"] = f"🎙️ နူးညံ့အသက်ပါတဲ့ အသံနဲ့ စာတန်းထိုး ({len(lines)} ပိုင်း) ဖန်တီးနေပါတယ်..."
             seg_mp3s = []
             cur_t = 0.0
             for idx, line_text in enumerate(lines):
                 mp3_p = os.path.join(workdir, f"tts_{idx}.mp3")
-                sub_p = os.path.join(workdir, f"sub_{idx}.png")
                 await synth_tts(line_text, req.voice, mp3_p, req.voice_speed, req.voice_pitch)
                 d = await asyncio.to_thread(get_duration, mp3_p)
-                await asyncio.to_thread(
-                    render_subtitle_png, line_text, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color
-                )
                 seg_mp3s.append(mp3_p)
-                seg_subs.append(sub_p)
-                timings.append((cur_t, cur_t + d))
+                chunks = split_subtitle_chunks(line_text, req.aspect_ratio, req.font_size)
+                total_ch = sum(max(1, len(c.replace("\n", ""))) for c in chunks) or 1
+                sub_t = cur_t
+                for c_idx, ch_txt in enumerate(chunks):
+                    ch_dur = d * (max(1, len(ch_txt.replace("\n", ""))) / total_ch)
+                    sub_p = os.path.join(workdir, f"sub_{idx}_{c_idx}.png")
+                    await asyncio.to_thread(
+                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color
+                    )
+                    seg_subs.append(sub_p)
+                    timings.append((sub_t, sub_t + ch_dur))
+                    sub_t += ch_dur
                 cur_t += d
 
             tts_concat = os.path.join(workdir, "tts_concat.txt")
@@ -748,9 +988,18 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
 
         RECAP_JOBS[job_id]["message"] = "🎬 Pro Editing + Color + Blur + Logo ပေါင်းစပ်နေပါတယ်..."
         vf_parts = []
+        if req.rotate == 90:
+            vf_parts.append("transpose=1")
+        elif req.rotate == 180:
+            vf_parts.append("hflip,vflip")
+        elif req.rotate == 270:
+            vf_parts.append("transpose=2")
         if req.mirror:
             vf_parts.append("hflip")
-        if req.anti_copy:
+        z = max(1.0, min(1.6, float(req.zoom)))
+        if z > 1.01:
+            vf_parts.append(f"crop=trunc(iw/{z:.2f}/2)*2:trunc(ih/{z:.2f}/2)*2")
+        elif req.anti_copy:
             vf_parts.append("crop=trunc(iw*0.90/2)*2:trunc(ih*0.90/2)*2")
         vf_parts.append(f"eq=brightness={req.brightness:.2f}:contrast={req.contrast:.2f}:saturation={req.saturation:.2f}")
 
@@ -765,29 +1014,34 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
         elif req.blur_mode == "strong":
             vf_parts.append("boxblur=10:2")
 
-        base_chain = ",".join(vf_parts) if vf_parts else "null"
+        pre_scale = "scale=trunc(min(720\\,iw)/2)*2:-2"
+        base_chain = ",".join([pre_scale] + vf_parts)
         if req.aspect_ratio in ("9:16", "16:9", "1:1"):
             _, _, tw, th, _ = ASPECT_MAP[req.aspect_ratio]
-            bg_blur = "boxblur=22:6" if req.blur_mode != "none" else "eq=brightness=-0.25"
+            if req.blur_mode != "none":
+                bg_blur = f"scale=180:-2,boxblur=4:2,scale={tw}:{th}"
+            else:
+                bg_blur = f"scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},eq=brightness=-0.25"
             format_filter = (
                 f"[0:v]{base_chain},split=2[bg_src][fg_src];"
-                f"[bg_src]scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},{bg_blur}[bg];"
+                f"[bg_src]{bg_blur}[bg];"
                 f"[fg_src]scale={tw}:{th}:force_original_aspect_ratio=decrease[fg];"
                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[base]"
             )
         else:
-            format_filter = f"[0:v]{base_chain},scale=trunc(min(720\\,iw)/2)*2:-2,setsar=1[base]"
+            format_filter = f"[0:v]{base_chain},setsar=1[base]"
 
         inputs = ["-i", source_vid, "-i", tts_mp3]
         filter_parts = [format_filter]
         cur_v = "[base]"
         next_idx = 2
 
-        for idx, (sub_p, (st_t, en_t)) in enumerate(zip(seg_subs[:20], timings[:20])):
+        for idx, (sub_p, (st_t, en_t)) in enumerate(zip(seg_subs, timings)):
             inputs.extend(["-i", sub_p])
             out_lbl = f"[sv{idx}]"
+            sub_y = "40" if req.sub_pos == "top" else ("(H-h)/2" if req.sub_pos == "middle" else "H-h-40")
             filter_parts.append(
-                f"{cur_v}[{next_idx}:v]overlay=(W-w)/2:H-h-40:enable='between(t,{st_t:.2f},{en_t:.2f})'{out_lbl}"
+                f"{cur_v}[{next_idx}:v]overlay=(W-w)/2:{sub_y}:enable='between(t,{st_t:.2f},{en_t:.2f})'{out_lbl}"
             )
             cur_v = out_lbl
             next_idx += 1
@@ -812,6 +1066,12 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
             inputs.extend(["-i", wm_png])
             filter_parts.append(f"{cur_v}[{next_idx}:v]overlay=20:20[wmv]")
             cur_v = "[wmv]"
+            next_idx += 1
+
+        if req.fade_io and tts_dur > 1.2:
+            fade_out_t = max(0.5, tts_dur - 0.5)
+            filter_parts.append(f"{cur_v}fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_t:.2f}:d=0.4[fv]")
+            cur_v = "[fv]"
 
         src_has_audio = await asyncio.to_thread(has_audio_stream, source_vid)
         if orig_audio == "low" and src_has_audio:
@@ -826,7 +1086,7 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
             "-filter_complex", ";".join(filter_parts),
             "-map", cur_v, "-map", audio_map,
             "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out_mp4,
+            "-t", f"{tts_dur + 0.5:.2f}", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out_mp4,
         ]
         await asyncio.to_thread(subprocess.run, ff_cmd, check=True)
 
@@ -859,7 +1119,15 @@ def recap_status(job_id: str):
 
 @app.get("/recap_download/{job_id}")
 def recap_download(job_id: str):
-    job = RECAP_JOBS.pop(job_id, None)
+    job = RECAP_JOBS.get(job_id)
     if not job or not job.get("out_mp4") or not os.path.exists(job["out_mp4"]):
         raise HTTPException(status_code=404, detail="ဗီဒီယို ဖိုင်မရှိပါ။")
     return FileResponse(job["out_mp4"], media_type="video/mp4", filename="peno_recap_video.mp4")
+
+
+@app.get("/project_stream/{project_id}")
+def project_stream(project_id: str):
+    proj = PROJECTS.get(project_id)
+    if not proj or not proj.get("in_vid") or not os.path.exists(proj["in_vid"]):
+        raise HTTPException(status_code=404, detail="ဗီဒီယို ဖိုင်မရှိပါ။")
+    return FileResponse(proj["in_vid"], media_type="video/mp4")
