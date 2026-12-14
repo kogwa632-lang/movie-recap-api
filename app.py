@@ -576,6 +576,18 @@ def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key:
         Path(out_img).write_bytes(resp.read())
 
 
+@app.get("/app", response_class=HTMLResponse)
+@app.get("/ui", response_class=HTMLResponse)
+def serve_web_app():
+    idx = Path(__file__).parent / "index.html"
+    if not idx.exists():
+        return HTMLResponse("<h3>index.html not found</h3>", status_code=404)
+    return HTMLResponse(
+        content=idx.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/")
 def health_check():
     prune_stale_state()
