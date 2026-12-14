@@ -69,16 +69,16 @@ LANG_NAMES = {
 }
 
 FONT_MAP = {
-    "padauk_bold": "Padauk Bold",
-    "padauk": "Padauk",
-    "padauk_book": "Padauk Book",
-    "padauk_book_bold": "Padauk Book Bold",
-    "noto_sans": "Noto Sans Myanmar",
-    "noto_sans_bold": "Noto Sans Myanmar Bold",
-    "noto_serif": "Noto Serif Myanmar",
-    "noto_serif_bold": "Noto Serif Myanmar Bold",
-    "padauk_italic": "Padauk Italic",
-    "noto_sans_italic": "Noto Sans Myanmar Italic",
+    "padauk_bold": ("Padauk", "bold", "normal", 0),
+    "padauk": ("Padauk", "normal", "normal", 0),
+    "padauk_book": ("Padauk Book", "normal", "normal", 500),
+    "padauk_book_bold": ("Padauk Book", "bold", "normal", 500),
+    "noto_sans": ("Noto Sans Myanmar", "normal", "normal", 0),
+    "noto_sans_bold": ("Noto Sans Myanmar", "bold", "normal", 1600),
+    "noto_serif": ("Noto Serif Myanmar", "normal", "normal", 0),
+    "noto_serif_bold": ("Noto Serif Myanmar", "bold", "normal", 800),
+    "padauk_italic": ("Padauk", "bold", "italic", 0),
+    "noto_sans_italic": ("Noto Sans Myanmar", "bold", "italic", 1200),
 }
 
 ASPECT_MAP = {
@@ -157,6 +157,7 @@ class ExportReq(BaseModel):
     font_family: str = "padauk_bold"
     font_size: int = 22
     sub_color: str = "#FFFFFF"
+    sub_bg: str = "#000000B8"
     brightness: float = 0.02
     contrast: float = 1.07
     saturation: float = 1.14
@@ -192,13 +193,14 @@ def natural_style_rules(lang_code: str) -> str:
     lang_label = LANG_NAMES.get(lang_code, "Burmese")
     if lang_code == "my":
         return (
-            "Write in warm, natural, spoken conversational Burmese (စကားပြောဟန် သဘာဝကျကျ နူးညံ့ပြီး အသက်ပါစွာ). "
-            "Sound like a real human storyteller talking smoothly to a friend—NOT robotic, NOT stiff bookish textbook style. "
-            "Use natural spoken endings (တယ်, ပါတယ်, နော်, ပေါ့, တာပဲ) and smooth flow words (အဲဒီနောက်မှာတော့, တကယ်တော့, ဒါပေမဲ့, ဘယ်လိုဖြစ်မလဲဆိုတော့)."
+            "Write in authentic, natural, expressive spoken Myanmar Movie Recap style (မြန်မာရုပ်ရှင် Recap ပြောဟန် စစ်စစ်). "
+            "Accurately match the actual plot events, character actions, and spoken dialogue in the video—NEVER invent unrelated events. "
+            "Use natural spoken Burmese grammar, appropriate character pronouns, and smooth connectors (အဲဒီနောက်မှာတော့, တကယ်တမ်းကျတော့, ဒါပေမဲ့, ဘာဖြစ်လို့လဲဆိုတော့). "
+            "CRITICAL FORMATTING: Put a single space between natural Burmese phrases/clauses (e.g. 'လူဆိုးအုပ်စုက သားငယ်လေးကို ဖမ်းဆီးဖို့ ကြိုးစားနေချိန်မှာ') so subtitles NEVER break in the middle of a word."
         )
     return (
         f"Write in warm, natural, spoken conversational {lang_label}. "
-        "Sound like an expressive, gentle human storyteller speaking smoothly—never robotic or overly formal."
+        "Match the actual spoken dialogue and story events accurately—never robotic or stiff."
     )
 
 
@@ -425,39 +427,51 @@ def split_subtitle_chunks(text: str, aspect_ratio: str = "9:16", font_size: int 
     if not text:
         return []
     is_wide = aspect_ratio in ("16:9", "original")
-    base_cpl = 26 if is_wide else 16
+    base_cpl = 28 if is_wide else 18
     if font_size >= 26:
-        base_cpl = max(12, base_cpl - 4)
+        base_cpl = max(14, base_cpl - 4)
     elif font_size <= 17:
         base_cpl += 4
 
-    clusters = split_clusters(text)
+    # Split into natural phrase tokens by spaces and punctuation so Burmese words are NEVER chopped mid-word
+    tokens = re.findall(r"[^\s။၊,.!?—]+(?:[။၊,.!?—]+)?", text)
     lines = []
-    cur = []
-    for cl in clusters:
-        cur.append(cl)
-        if len(cur) >= base_cpl:
-            # try to break cleanly at last space or punctuation if within last 6 clusters
-            break_idx = None
-            for back in range(1, min(7, len(cur))):
-                c_prev = cur[-back]
-                if c_prev in (" ", "။", "၊", ".", ",", "!", "?", "。", "，"):
-                    break_idx = len(cur) - back + (0 if c_prev == " " else 1)
-                    break
-            if break_idx and break_idx >= 4:
-                line_str = "".join(cur[:break_idx]).strip()
-                if line_str:
-                    lines.append(line_str)
-                cur = cur[break_idx:]
+    cur_line = ""
+    cur_len = 0
+
+    for tok in tokens:
+        t_len = len(split_clusters(tok))
+        if cur_len == 0:
+            # If single unspaced token is still very long, split cleanly at cluster boundary
+            if t_len > base_cpl + 8:
+                cls = split_clusters(tok)
+                for i in range(0, len(cls), base_cpl):
+                    lines.append("".join(cls[i : i + base_cpl]))
             else:
-                line_str = "".join(cur).strip()
-                if line_str:
-                    lines.append(line_str)
-                cur = []
-    if cur:
-        rem = "".join(cur).strip()
-        if rem:
-            lines.append(rem)
+                cur_line = tok
+                cur_len = t_len
+        elif cur_len + 1 + t_len <= base_cpl:
+            cur_line += " " + tok
+            cur_len += 1 + t_len
+        else:
+            lines.append(cur_line)
+            if t_len > base_cpl + 8:
+                cls = split_clusters(tok)
+                for i in range(0, len(cls), base_cpl):
+                    lines.append("".join(cls[i : i + base_cpl]))
+                cur_line = ""
+                cur_len = 0
+            else:
+                cur_line = tok
+                cur_len = t_len
+        # Force clean line break after sentence/clause punctuation
+        if cur_line and cur_line[-1] in ("။", "၊", ".", "!", "?", "。"):
+            lines.append(cur_line)
+            cur_line = ""
+            cur_len = 0
+
+    if cur_line:
+        lines.append(cur_line)
 
     chunks = []
     for i in range(0, len(lines), 2):
@@ -472,16 +486,26 @@ def render_subtitle_png(
     font_key: str = "padauk_bold",
     font_size: int = 22,
     color_hex: str = "#FFFFFF",
+    bg_hex: str = "#000000B8",
 ):
     safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    font_name = FONT_MAP.get(font_key, "Padauk Bold")
+    f_info = FONT_MAP.get(font_key, ("Padauk", "bold", "normal", 0))
+    if isinstance(f_info, str):
+        f_name, f_weight, f_style, f_space = f_info, "normal", "normal", 0
+    else:
+        f_name, f_weight, f_style, f_space = f_info
     sz = max(14, min(40, int(font_size)))
     col = color_hex if re.match(r"^#[0-9A-Fa-f]{6}$", color_hex or "") else "#FFFFFF"
-    bg_hex = "#FFFFFFDC" if col.upper() in ("#111827", "#000000") else "#000000A8"
-    markup = f'<span font_desc="{font_name} {sz}" foreground="{col}">{safe_text}</span>'
+    if not bg_hex or bg_hex.lower() in ("none", "transparent"):
+        bg_arg = "--background=transparent"
+    elif re.match(r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$", bg_hex):
+        bg_arg = f"--background={bg_hex if len(bg_hex) == 9 else bg_hex + 'CC'}"
+    else:
+        bg_arg = "--background=#000000B8"
+    markup = f'<span font_family="{f_name}" size="{sz * 1024}" weight="{f_weight}" style="{f_style}" letter_spacing="{f_space}" foreground="{col}">{safe_text}</span>'
     subprocess.run(
         [
-            "pango-view", "--no-display", "--markup", f"--background={bg_hex}",
+            "pango-view", "--no-display", "--markup", bg_arg,
             "--margin=10", f"--width={width_pt}", "--align=center",
             "--output", out_png, "-t", markup,
         ],
@@ -491,7 +515,8 @@ def render_subtitle_png(
 
 def render_watermark_png(text: str, out_png: str, font_key: str = "padauk_bold"):
     safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
-    font_name = FONT_MAP.get(font_key, "Padauk Bold")
+    f_wm = FONT_MAP.get(font_key, ("Padauk", "bold", "normal", 0))
+    font_name = f_wm[0] if isinstance(f_wm, tuple) else f_wm
     markup = f'<span font_desc="{font_name} 16" foreground="#FFFFFFCC">{safe_text}</span>'
     subprocess.run(
         [
@@ -889,7 +914,7 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         ANALYZE_JOBS[job_id]["message"] = "🤖 AI က ဗီဒီယိုကြည့်ပြီး သဘာဝကျတဲ့ ဇာတ်ညွှန်း ရေးနေပါတယ်..."
         file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, gemini_vid, "video/mp4")
         seg_count = max(4, min(30, int(vid_dur // 20) + 2))
-        mode_desc = f"{lang_label} movie recap narration" if req.mode == "recap" else f"{lang_label} natural dubbing/commentary"
+        mode_desc = f"{lang_label} movie recap narration matching every scene and spoken dialogue" if req.mode == "recap" else f"{lang_label} accurate line-by-line dialogue translation matching each speaker"
         prompt = (
             f"Watch this entire {vid_dur:.1f}-second video and write a full-length {mode_desc}. "
             f"{style_rule} "
@@ -1005,7 +1030,7 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
                     ch_dur = tts_dur * (max(1, len(ch_txt.replace("\n", ""))) / total_ch)
                     sub_p = os.path.join(workdir, f"sub_c_{c_idx}.png")
                     await asyncio.to_thread(
-                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color
+                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color, req.sub_bg
                     )
                     seg_subs.append(sub_p)
                     timings.append((cur_t, cur_t + ch_dur))
@@ -1028,7 +1053,7 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
                     ch_dur = d * (max(1, len(ch_txt.replace("\n", ""))) / total_ch)
                     sub_p = os.path.join(workdir, f"sub_{idx}_{c_idx}.png")
                     await asyncio.to_thread(
-                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color
+                        render_subtitle_png, ch_txt, sub_p, sub_pt, req.font_family, req.font_size, req.sub_color, req.sub_bg
                     )
                     seg_subs.append(sub_p)
                     timings.append((sub_t, sub_t + ch_dur))
