@@ -146,8 +146,10 @@ class ExportReq(BaseModel):
     voice: str = "nilar_soft"
     voice_pitch: float = 1.0
     voice_speed: float = 1.0
+    elevenlabs_key: str = ""
     use_custom_audio: bool = False
     aspect_ratio: str = "9:16"
+    quality: str = "720p"
     anti_copy: bool = True
     mirror: bool = True
     smart_cut: bool = True
