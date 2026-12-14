@@ -255,27 +255,43 @@ def parse_json_text(raw: str):
     return json.loads(cleaned)
 
 
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+]
+
+
 def call_gemini(gemini_key: str, parts: list, json_mode: bool = True) -> str:
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={urllib.parse.quote(gemini_key.strip())}"
-    )
     payload = {"contents": [{"parts": parts}]}
     if json_mode:
         payload["generationConfig"] = {"responseMimeType": "application/json"}
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data["candidates"][0]["content"]["parts"][0]["text"]
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"Gemini API Error ({e.code}): {err_body[:300]}")
+    body_bytes = json.dumps(payload).encode("utf-8")
+    key_q = urllib.parse.quote(gemini_key.strip())
+    last_err = None
+    for model_name in GEMINI_MODELS:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={key_q}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=body_bytes,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            last_err = f"Gemini API Error ({e.code}): {err_body[:300]}"
+            if e.code == 404:
+                continue
+            raise RuntimeError(last_err)
+    raise RuntimeError(last_err or "Gemini API Error: no available model.")
 
 
 def call_openai_compat(api_key: str, prompt: str) -> str:
@@ -369,25 +385,55 @@ def make_gemini_proxy(in_vid: str, out_proxy: str):
             "-i",
             in_vid,
             "-vf",
-            "scale=trunc(min(240\\,iw)/2)*2:-2",
+            "scale=trunc(min(320\\,iw)/2)*2:-2,format=yuv420p",
             "-r",
-            "2",
+            "4",
             "-c:v",
             "libx264",
+            "-profile:v",
+            "baseline",
+            "-level",
+            "3.1",
+            "-pix_fmt",
+            "yuv420p",
             "-preset",
             "ultrafast",
             "-crf",
-            "36",
+            "32",
+            "-movflags",
+            "+faststart",
             "-threads",
             "0",
             "-c:a",
             "aac",
+            "-ac",
+            "1",
             "-b:a",
             "48k",
             out_proxy,
         ],
         check=True,
     )
+
+
+def extract_keyframe_parts(video_path: str, workdir: str, num_frames: int = 8):
+    import base64
+    dur = max(1.0, probe_duration(video_path))
+    parts = []
+    for i in range(num_frames):
+        ts = round((i + 0.5) * dur / num_frames, 2)
+        jpg = os.path.join(workdir, f"kf_{i}.jpg")
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-ss", str(ts), "-i", video_path,
+                "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", jpg,
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if os.path.exists(jpg) and os.path.getsize(jpg) > 500:
+            b64 = base64.b64encode(Path(jpg).read_bytes()).decode("ascii")
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
+    return parts
 
 
 def resolve_voice(voice_key: str, pitch_mult: float = 1.0, speed_mult: float = 1.0):
@@ -728,16 +774,20 @@ async def project_transcript(project_id: str, req: TranscriptReq):
     proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
     if not os.path.exists(proxy):
         await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
-    file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
-    transcript = await asyncio.to_thread(
-        call_gemini,
-        req.gemini_key,
-        [
+    try:
+        file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
+        g_parts = [
             {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
             {"text": "Transcribe and describe what happens in this video chronologically with timestamps."},
-        ],
-        False,
-    )
+        ]
+    except Exception:
+        kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 10)
+        if not kf_parts:
+            raise
+        g_parts = kf_parts + [
+            {"text": "Describe what happens across these chronological video frames with timestamps."}
+        ]
+    transcript = await asyncio.to_thread(call_gemini, req.gemini_key, g_parts, False)
     manual_prompt = (
         f"Write a natural engaging {lang_name} movie recap / subtitle script (separated by new lines, 1-2 sentences per line) "
         f"based on this video transcript:\n\n{transcript}"
@@ -779,13 +829,15 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         else:
             if not req.gemini_key.strip():
                 raise RuntimeError("Gemini API Key ထည့်ပေးပါ။")
-            file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
-            raw = await asyncio.to_thread(
-                call_gemini,
-                req.gemini_key,
-                [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}],
-                True,
-            )
+            try:
+                file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
+                g_parts = [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}]
+            except Exception:
+                kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 10)
+                if not kf_parts:
+                    raise
+                g_parts = kf_parts + [{"text": prompt}]
+            raw = await asyncio.to_thread(call_gemini, req.gemini_key, g_parts, True)
         data = parse_json_text(raw)
         lines = []
         for item in data.get("lines", []):
