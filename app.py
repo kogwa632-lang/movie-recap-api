@@ -61,7 +61,9 @@ PROJECTS = {}
 
 class GenerateReq(BaseModel):
     prompt: str
-    gemini_key: str
+    gemini_key: str = ""
+    openai_key: str = ""
+    ai_provider: str = "gemini"  # gemini or openai
     pollinations_key: str = ""
     voice: str = "thiha_normal"
     aspect_ratio: str = "9:16"
@@ -81,14 +83,17 @@ class ImportUrlReq(BaseModel):
 
 
 class AnalyzeReq(BaseModel):
-    gemini_key: str
+    gemini_key: str = ""
+    openai_key: str = ""
+    ai_provider: str = "gemini"
     mode: str = "recap"
+    script_text: str = ""
 
 
 class ExportReq(BaseModel):
     voice: str = "nilar_fast"
-    voice_pitch: float = 1.0  # 0.8 to 1.25
-    voice_speed: float = 1.0  # 0.85 to 1.35
+    voice_pitch: float = 1.0
+    voice_speed: float = 1.0
     use_custom_audio: bool = False
     aspect_ratio: str = "9:16"
     anti_copy: bool = True
@@ -101,8 +106,8 @@ class ExportReq(BaseModel):
     brightness: float = 0.02
     contrast: float = 1.07
     saturation: float = 1.14
-    blur_mode: str = "bg_only"  # none, bg_only, soft, strong
-    video_speed: float = 1.0
+    blur_mode: str = "bg_only"
+    video_speed: float = 1.05
     trim_start: float = 0.0
     trim_end: float = 0.0
     logo_pos: str = "top_right"
@@ -119,7 +124,7 @@ def cleanup_dir(path: str):
 def call_gemini(gemini_key: str, parts: list) -> str:
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={urllib.parse.quote(gemini_key.strip())}"
+        f"gemini-3.5-flash-lite:generateContent?key={urllib.parse.quote(gemini_key.strip())}"
     )
     payload = {
         "contents": [{"parts": parts}],
@@ -140,6 +145,36 @@ def call_gemini(gemini_key: str, parts: list) -> str:
         raise HTTPException(status_code=502, detail=f"Gemini API Error ({e.code}): {err_body[:300]}")
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini Error: {str(e)}")
+
+
+def call_openai(openai_key: str, prompt: str) -> str:
+    url = "https://api.openai.com/v1/chat/completions"
+    payload = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {"role": "system", "content": "You are a helpful Burmese movie recap scriptwriter. Always respond with valid JSON."},
+            {"role": "user", "content": prompt},
+        ],
+        "response_format": {"type": "json_object"},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {openai_key.strip()}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        raise HTTPException(status_code=502, detail=f"ChatGPT API Error ({e.code}): {err_body[:300]}")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"ChatGPT Error: {str(e)}")
 
 
 def upload_to_gemini_files(gemini_key: str, file_path: str, mime_type: str = "video/mp4") -> str:
@@ -276,10 +311,10 @@ def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key:
             f"https://gen.pollinations.ai/image/{encoded}"
             f"?model=black-forest-labs/flux.1-schnell&width={w}&height={h}&nologo=true"
         )
-        headers = {"Authorization": f"Bearer {api_key.strip()}", "User-Agent": "PenoAIStudio/3.0"}
+        headers = {"Authorization": f"Bearer {api_key.strip()}", "User-Agent": "PenoAIStudio/4.0"}
     else:
         url = f"https://image.pollinations.ai/prompt/{encoded}?width={w}&height={h}&nologo=true"
-        headers = {"User-Agent": "PenoAIStudio/3.0"}
+        headers = {"User-Agent": "PenoAIStudio/4.0"}
 
     req = urllib.request.Request(url, headers=headers)
     try:
@@ -291,7 +326,7 @@ def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key:
 
 @app.get("/")
 def health_check():
-    return {"status": "ok", "service": "PENO AI STUDIO PRO"}
+    return {"status": "ok", "service": "PENO AI STUDIO PRO v4"}
 
 
 async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
@@ -308,7 +343,11 @@ async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
             "'narration_my' (natural engaging Burmese voiceover, 1-2 sentences) and "
             "'image_prompt' (detailed English visual prompt for AI image generation, cinematic, no text)."
         )
-        raw = await asyncio.to_thread(call_gemini, req.gemini_key, [{"text": system_prompt}])
+        if req.ai_provider == "openai" and req.openai_key.strip():
+            raw = await asyncio.to_thread(call_openai, req.openai_key, system_prompt)
+        else:
+            raw = await asyncio.to_thread(call_gemini, req.gemini_key, [{"text": system_prompt}])
+
         data = parse_json_text(raw)
         scenes = data.get("scenes", [])[:sc_count]
         if not scenes:
@@ -393,7 +432,10 @@ async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
 
 @app.post("/generate_start")
 async def generate_start(req: GenerateReq):
-    if not req.gemini_key.strip():
+    if req.ai_provider == "openai":
+        if not req.openai_key.strip():
+            raise HTTPException(status_code=400, detail="ChatGPT (OpenAI) API Key ထည့်ပေးပါ။")
+    elif not req.gemini_key.strip():
         raise HTTPException(status_code=400, detail="Gemini API Key ထည့်ပေးပါ။")
     if not req.prompt.strip():
         raise HTTPException(status_code=400, detail="ဇာတ်လမ်း/အကြောင်းအရာ ရေးပေးပါ။")
@@ -520,8 +562,38 @@ async def project_analyze(project_id: str, req: AnalyzeReq):
     proj = PROJECTS.get(project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="Project ရှာမတွေ့ပါ (ဖိုင်ပြန်တင်ပေးပါ)။")
+
+    # Option A: Generate/Format Recap lines from pasted text (using ChatGPT or Gemini or direct split)
+    if req.script_text.strip():
+        txt = req.script_text.strip()
+        if req.ai_provider == "openai" and req.openai_key.strip():
+            prompt = (
+                f"Turn or rewrite this story/script into engaging Burmese movie recap narration segments:\n\n{txt}\n\n"
+                "Return JSON with key 'lines': a list of objects each having 'text' (1-2 clear Burmese sentences)."
+            )
+            raw = await asyncio.to_thread(call_openai, req.openai_key, prompt)
+            data = parse_json_text(raw)
+            lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
+        elif req.gemini_key.strip():
+            prompt = (
+                f"Turn or rewrite this story/script into engaging Burmese movie recap narration segments:\n\n{txt}\n\n"
+                "Return JSON with key 'lines': a list of objects each having 'text' (1-2 clear Burmese sentences)."
+            )
+            raw = await asyncio.to_thread(call_gemini, req.gemini_key, [{"text": prompt}])
+            data = parse_json_text(raw)
+            lines = [item.get("text", "").strip() for item in data.get("lines", []) if item.get("text", "").strip()]
+        else:
+            # Direct line-by-line split if no API key needed for pasted text
+            lines = [l.strip() for l in re.split(r"[\n။]+", txt) if l.strip()]
+
+        if not lines:
+            raise HTTPException(status_code=500, detail="စာသား ထုတ်မရပါ။")
+        proj["lines"] = lines
+        return {"lines": lines}
+
+    # Option B: Watch video via Gemini File API
     if not req.gemini_key.strip():
-        raise HTTPException(status_code=400, detail="Engine Tab ထဲမှာ Gemini API Key အရင်ထည့်ပါ။")
+        raise HTTPException(status_code=400, detail="ဗီဒီယိုကြည့်ပြီး Recap ထုတ်ရန် Engine ထဲမှာ Gemini API Key ထည့်ပါ (သို့မဟုတ် စာသားတိုက်ရိုက်ထည့်ပါ)။")
 
     in_vid = proj["in_vid"]
     vid_dur = proj["duration"]
@@ -602,7 +674,6 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
     vid_dur = proj["duration"]
     lines = [l.strip() for l in (req.lines or proj.get("lines") or []) if l.strip()]
     try:
-        # Step 1: Trim if requested
         work_vid = in_vid
         if req.trim_start > 0 or (req.trim_end > req.trim_start and req.trim_end < vid_dur):
             RECAP_JOBS[job_id]["message"] = "✂️ ဗီဒီယို Trim ဖြတ်တောက်နေပါတယ်..."
@@ -615,7 +686,6 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
             work_vid = trimmed_vid
             vid_dur = await asyncio.to_thread(get_duration, work_vid)
 
-        # Step 2: Audio source (Custom uploaded audio OR AI TTS)
         seg_subs, timings = [], []
         sub_pt = 460 if req.aspect_ratio in ("9:16", "1:1") else 700
 
@@ -640,7 +710,7 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
                     timings.append((idx * per_d, (idx + 1) * per_d))
         else:
             if not lines:
-                raise RuntimeError("Voice Tab ထဲမှာ မြန်မာစာသား (Lines) အရင်ထုတ်ပါ (သို့မဟုတ် ကိုယ်ပိုင်အသံ ထည့်ပါ)။")
+                raise RuntimeError("မြန်မာစာသား (Lines) အရင်ထုတ်ပါ (သို့မဟုတ် ကိုယ်ပိုင်အသံ ထည့်ပါ)။")
             RECAP_JOBS[job_id]["message"] = f"🎙️ မြန်မာအသံနဲ့ စာတန်းထိုး ({len(lines)} ပိုင်း) ဖန်တီးနေပါတယ်..."
             seg_mp3s = []
             cur_t = 0.0
