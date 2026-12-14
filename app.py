@@ -775,10 +775,10 @@ async def process_generate_job(job_id: str, workdir: str, req: GenerateReq):
             for cp in clip_paths:
                 f.write(f"file '{cp}'\n")
 
-        final_mp4 = os.path.join(workdir, "peno_ai_video.mp4")
+        final_mp4 = os.path.join(tempfile.gettempdir(), f"peno_out_gen_{job_id}.mp4")
         await asyncio.to_thread(
             subprocess.run,
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", final_mp4],
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", "-movflags", "+faststart", final_mp4],
             check=True,
         )
         GEN_JOBS[job_id]["status"] = "done"
@@ -815,11 +815,17 @@ def generate_status(job_id: str):
 
 
 @app.get("/generate_download/{job_id}")
-def generate_download(job_id: str):
+def generate_download(job_id: str, dl: int = 0):
     job = GEN_JOBS.get(job_id)
-    if not job or not job.get("out_mp4") or not os.path.exists(job["out_mp4"]):
+    path = job.get("out_mp4") if job else None
+    if not path or not os.path.exists(path):
+        fallback = os.path.join(tempfile.gettempdir(), f"peno_out_gen_{job_id}.mp4")
+        path = fallback if os.path.exists(fallback) else None
+    if not path:
         raise HTTPException(status_code=404, detail="ဗီဒီယို ဖိုင်မရှိပါ။")
-    return FileResponse(job["out_mp4"], media_type="video/mp4", filename="peno_ai_video.mp4")
+    if dl == 1:
+        return FileResponse(path, media_type="video/mp4", filename="peno_ai_video.mp4")
+    return FileResponse(path, media_type="video/mp4")
 
 
 
@@ -1386,13 +1392,13 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
         else:
             audio_map = "1:a"
 
-        out_mp4 = os.path.join(workdir, "peno_recap_video.mp4")
+        out_mp4 = os.path.join(tempfile.gettempdir(), f"peno_out_recap_{job_id}.mp4")
         ff_cmd = [
             "ffmpeg", "-y", *inputs,
             "-filter_complex", ";".join(filter_parts),
             "-map", cur_v, "-map", audio_map,
             "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-            "-t", f"{tts_dur + 0.5:.2f}", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", out_mp4,
+            "-t", f"{tts_dur + 0.5:.2f}", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-shortest", out_mp4,
         ]
         await asyncio.to_thread(subprocess.run, ff_cmd, check=True)
 
@@ -1424,11 +1430,17 @@ def recap_status(job_id: str):
 
 
 @app.get("/recap_download/{job_id}")
-def recap_download(job_id: str):
+def recap_download(job_id: str, dl: int = 0):
     job = RECAP_JOBS.get(job_id)
-    if not job or not job.get("out_mp4") or not os.path.exists(job["out_mp4"]):
+    path = job.get("out_mp4") if job else None
+    if not path or not os.path.exists(path):
+        fallback = os.path.join(tempfile.gettempdir(), f"peno_out_recap_{job_id}.mp4")
+        path = fallback if os.path.exists(fallback) else None
+    if not path:
         raise HTTPException(status_code=404, detail="ဗီဒီယို ဖိုင်မရှိပါ။")
-    return FileResponse(job["out_mp4"], media_type="video/mp4", filename="peno_recap_video.mp4")
+    if dl == 1:
+        return FileResponse(path, media_type="video/mp4", filename="peno_recap_video.mp4")
+    return FileResponse(path, media_type="video/mp4")
 
 
 @app.get("/project_stream/{project_id}")
