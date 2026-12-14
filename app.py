@@ -104,6 +104,7 @@ class GenerateReq(BaseModel):
     voice: str = "thiha_soft"
     language: str = "my"
     aspect_ratio: str = "9:16"
+    quality: str = "720p"
     scene_count: int = 8
     font_family: str = "padauk_bold"
     font_size: int = 22
@@ -1030,10 +1031,15 @@ async def process_export_job(job_id: str, proj: dict, req: ExportReq):
         elif req.blur_mode == "strong":
             vf_parts.append("boxblur=10:2")
 
-        pre_scale = "scale=trunc(min(720\\,iw)/2)*2:-2"
+        q_map = {"480p": 480, "720p": 720, "1080p": 1080}
+        max_dim = q_map.get(req.quality, 720)
+        pre_scale = f"scale=trunc(min({max_dim}\\,iw)/2)*2:-2"
         base_chain = ",".join([pre_scale] + vf_parts)
         if req.aspect_ratio in ("9:16", "16:9", "1:1"):
-            _, _, tw, th, _ = ASPECT_MAP[req.aspect_ratio]
+            _, _, base_tw, base_th, _ = ASPECT_MAP[req.aspect_ratio]
+            scale_r = max_dim / 720.0
+            tw = int(round(base_tw * scale_r / 2) * 2)
+            th = int(round(base_th * scale_r / 2) * 2)
             if req.blur_mode != "none":
                 bg_blur = f"scale=180:-2,boxblur=4:2,scale={tw}:{th}"
             else:
