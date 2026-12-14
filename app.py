@@ -497,6 +497,33 @@ def project_upload_commit(upload_id: str):
     return {"project_id": pid, "title": up["title"], "duration": dur}
 
 
+def fallback_scrape_video(url: str, out_vid: str) -> bool:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        html = resp.read().decode("utf-8", errors="ignore")
+    patterns = [
+        r'<meta[^>]+property=["\']og:video["\'][^>]+content=["\']([^"\']+)["\']',
+        r'"masterUrl"\s*:\s*"([^"]+)"',
+        r'"url"\s*:\s*"(https?:[^"]+\.mp4[^"]*)"',
+        r'(https?://[^"\'\\s]+\.mp4[^"\'\\s]*)',
+    ]
+    for pat in patterns:
+        m = re.search(pat, html)
+        if m:
+            vurl = m.group(1).replace("\\u002F", "/").replace("\\/", "/")
+            vreq = urllib.request.Request(vurl, headers=headers)
+            with urllib.request.urlopen(vreq, timeout=60) as vresp:
+                data = vresp.read()
+            if len(data) > 50_000:
+                Path(out_vid).write_bytes(data)
+                return True
+    return False
+
+
 @app.post("/project_import_url")
 async def project_import_url(req: ImportUrlReq):
     url = req.url.strip()
@@ -507,8 +534,21 @@ async def project_import_url(req: ImportUrlReq):
     out_vid = os.path.join(workdir, "input.mp4")
     title = "Imported Video"
     try:
-        cmd = ["yt-dlp", "-f", "mp4/best", "--max-filesize", "300M", "-o", out_vid, url]
-        await asyncio.to_thread(subprocess.run, cmd, check=True)
+        cmd = [
+            "yt-dlp",
+            "--no-check-certificates",
+            "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+            "-f", "best[ext=mp4]/mp4/best",
+            "--max-filesize", "300M",
+            "-o", out_vid,
+            url,
+        ]
+        res = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+        if res.returncode != 0 or not os.path.exists(out_vid):
+            ok = await asyncio.to_thread(fallback_scrape_video, url, out_vid)
+            if not ok:
+                err_tail = (res.stderr or res.stdout or "").strip()[-180:]
+                raise RuntimeError(f"ဒီ Link ကို တိုက်ရိုက်ဒေါင်းမရပါ (Login လိုအပ်တာ ဖြစ်နိုင်ပါတယ် — ဖုန်းထဲ Save ပြီး 📁 ဖိုင်ရွေးထည့်ပါ)။ {err_tail}")
         dur = get_duration(out_vid)
         PROJECTS[pid] = {
             "workdir": workdir,
