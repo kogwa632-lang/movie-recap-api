@@ -334,17 +334,17 @@ def make_gemini_proxy(in_vid: str, out_proxy: str):
             "-i",
             in_vid,
             "-vf",
-            "scale=trunc(min(360\\,iw)/2)*2:-2",
+            "scale=trunc(min(240\\,iw)/2)*2:-2",
             "-r",
-            "6",
+            "2",
             "-c:v",
             "libx264",
             "-preset",
             "ultrafast",
             "-crf",
-            "32",
+            "36",
             "-threads",
-            "1",
+            "0",
             "-c:a",
             "aac",
             "-b:a",
@@ -870,8 +870,12 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             "libx264",
             "-preset",
             "ultrafast",
+            "-tune",
+            "fastdecode",
+            "-crf",
+            "28",
             "-threads",
-            "1",
+            "0",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
@@ -937,24 +941,26 @@ async def run_generate_job(job_id: str, req: GenerateReq):
         if not scenes:
             raise RuntimeError("Script ထုတ်မရပါ။")
 
-        clip_paths = []
-        for idx, sc in enumerate(scenes):
+        JOBS[job_id]["message"] = f"⚡ Scene {len(scenes)} ခုလုံးကို တပြိုင်နက်တည်း အမြန်ဖန်တီးနေပါတယ်..."
+
+        async def build_scene(idx, sc):
             narration = (sc.get("narration") or sc.get("narration_my") or "").strip()
             img_prompt = (sc.get("image_prompt") or req.prompt).strip()
             if not narration:
-                continue
-            JOBS[job_id]["message"] = f"🎨 Scene {idx+1}/{len(scenes)} ဖန်တီးနေပါတယ်..."
+                return None
             img_path = os.path.join(workdir, f"img_{idx}.jpg")
             mp3_path = os.path.join(workdir, f"aud_{idx}.mp3")
             sub_path = os.path.join(workdir, f"sub_{idx}.png")
             clip_path = os.path.join(workdir, f"clip_{idx}.mp4")
 
-            await asyncio.to_thread(fetch_pollinations_image, img_prompt, img_path, img_w, img_h, req.pollinations_key)
-            await synth_tts(narration, req.voice, mp3_path)
+            await asyncio.gather(
+                asyncio.to_thread(fetch_pollinations_image, img_prompt, img_path, img_w, img_h, req.pollinations_key),
+                synth_tts(narration, req.voice, mp3_path),
+                asyncio.to_thread(render_subtitle_png, narration, sub_path, sub_pt, req.font_family, req.font_size),
+            )
             dur = get_duration(mp3_path)
-            await asyncio.to_thread(render_subtitle_png, narration, sub_path, sub_pt, req.font_family, req.font_size)
-
-            subprocess.run(
+            await asyncio.to_thread(
+                subprocess.run,
                 [
                     "ffmpeg",
                     "-y",
@@ -979,8 +985,10 @@ async def run_generate_job(job_id: str, req: GenerateReq):
                     "libx264",
                     "-preset",
                     "ultrafast",
+                    "-crf",
+                    "28",
                     "-threads",
-                    "1",
+                    "0",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:a",
@@ -990,7 +998,10 @@ async def run_generate_job(job_id: str, req: GenerateReq):
                 ],
                 check=True,
             )
-            clip_paths.append(clip_path)
+            return clip_path
+
+        built = await asyncio.gather(*(build_scene(i, s) for i, s in enumerate(scenes)))
+        clip_paths = [c for c in built if c]
 
         concat_txt = os.path.join(workdir, "concat.txt")
         with open(concat_txt, "w", encoding="utf-8") as f:
