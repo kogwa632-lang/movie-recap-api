@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -14,7 +15,7 @@ from pathlib import Path
 import edge_tts
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
@@ -75,16 +76,16 @@ LANG_NAMES = {
 }
 
 FONT_MAP = {
-    "padauk_bold": "Padauk Bold",
-    "padauk": "Padauk",
-    "padauk_book": "Padauk Book",
-    "padauk_book_bold": "Padauk Book Bold",
-    "noto_sans": "Noto Sans Myanmar",
-    "noto_sans_bold": "Noto Sans Myanmar Bold",
-    "noto_serif": "Noto Serif Myanmar",
-    "noto_serif_bold": "Noto Serif Myanmar Bold",
-    "padauk_italic": "Padauk Bold Italic",
-    "noto_sans_italic": "Noto Sans Myanmar Bold Italic",
+    "padauk_bold": ("Padauk Bold", 0),
+    "padauk": ("Padauk", 0),
+    "padauk_book": ("Padauk Book", 1),
+    "padauk_book_bold": ("Padauk Book Bold", 1),
+    "noto_sans": ("Noto Sans Myanmar", 0),
+    "noto_sans_bold": ("Noto Sans Myanmar Bold", 2),
+    "noto_serif": ("Noto Serif Myanmar", 0),
+    "noto_serif_bold": ("Noto Serif Myanmar Bold", 1),
+    "tharlon": ("Tharlon, Noto Sans Myanmar", 0),
+    "padauk_italic": ("Padauk Bold Italic", 1),
 }
 
 ASPECT_MAP = {
@@ -139,7 +140,6 @@ class ExportReq(BaseModel):
     voice_speed: float = 1.0
     elevenlabs_key: str = ""
     use_custom_audio: bool = False
-    use_voice_clone: bool = False
     sub_only: bool = False
     aspect_ratio: str = "9:16"
     quality: str = "720p"
@@ -193,7 +193,18 @@ class GenerateReq(BaseModel):
 
 
 def cleanup_dir(path: str):
-    shutil.rmtree(path, ignore_errors=True)
+    if path:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def prune_stale_state(max_age_sec: int = 7200):
+    now = time.time()
+    for store in (UPLOADS, PROJECTS, JOBS):
+        stale_keys = [k for k, v in list(store.items()) if now - v.get("created_at", now) > max_age_sec]
+        for k in stale_keys:
+            item = store.pop(k, None)
+            if item and item.get("workdir"):
+                cleanup_dir(item["workdir"])
 
 
 def get_duration(media_path: str) -> float:
@@ -216,32 +227,71 @@ def get_duration(media_path: str) -> float:
         return 10.0
 
 
+def get_video_dimensions(media_path: str) -> tuple[int, int]:
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=s=x:p=0",
+                media_path,
+            ],
+            text=True,
+        ).strip()
+        w_str, h_str = out.split("x")
+        return max(2, int(w_str)), max(2, int(h_str))
+    except Exception:
+        return 1280, 720
+
+
 def parse_json_text(raw: str):
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
     return json.loads(cleaned)
 
 
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+]
+
+
 def call_gemini(gemini_key: str, parts: list, json_mode: bool = True) -> str:
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.5-flash-lite:generateContent?key={urllib.parse.quote(gemini_key.strip())}"
-    )
     payload = {"contents": [{"parts": parts}]}
     if json_mode:
         payload["generationConfig"] = {"responseMimeType": "application/json"}
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data["candidates"][0]["content"]["parts"][0]["text"]
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"Gemini API Error ({e.code}): {err_body[:300]}")
+    body_bytes = json.dumps(payload).encode("utf-8")
+    key_q = urllib.parse.quote(gemini_key.strip())
+    last_err = None
+    for model_name in GEMINI_MODELS:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={key_q}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=body_bytes,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            last_err = f"Gemini API Error ({e.code}): {err_body[:300]}"
+            if e.code == 404:
+                continue
+            raise RuntimeError(last_err)
+    raise RuntimeError(last_err or "Gemini API Error: no available model.")
 
 
 def call_openai_compat(api_key: str, prompt: str) -> str:
@@ -335,25 +385,55 @@ def make_gemini_proxy(in_vid: str, out_proxy: str):
             "-i",
             in_vid,
             "-vf",
-            "scale=trunc(min(240\\,iw)/2)*2:-2",
+            "scale=trunc(min(320\\,iw)/2)*2:-2,format=yuv420p",
             "-r",
-            "2",
+            "4",
             "-c:v",
             "libx264",
+            "-profile:v",
+            "baseline",
+            "-level",
+            "3.1",
+            "-pix_fmt",
+            "yuv420p",
             "-preset",
             "ultrafast",
             "-crf",
-            "36",
+            "32",
+            "-movflags",
+            "+faststart",
             "-threads",
             "0",
             "-c:a",
             "aac",
+            "-ac",
+            "1",
             "-b:a",
             "48k",
             out_proxy,
         ],
         check=True,
     )
+
+
+def extract_keyframe_parts(video_path: str, workdir: str, num_frames: int = 8):
+    import base64
+    dur = max(1.0, get_duration(video_path))
+    parts = []
+    for i in range(num_frames):
+        ts = round((i + 0.5) * dur / num_frames, 2)
+        jpg = os.path.join(workdir, f"kf_{i}.jpg")
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-ss", str(ts), "-i", video_path,
+                "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", jpg,
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if os.path.exists(jpg) and os.path.getsize(jpg) > 500:
+            b64 = base64.b64encode(Path(jpg).read_bytes()).decode("ascii")
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
+    return parts
 
 
 def resolve_voice(voice_key: str, pitch_mult: float = 1.0, speed_mult: float = 1.0):
@@ -379,84 +459,52 @@ def resolve_voice(voice_key: str, pitch_mult: float = 1.0, speed_mult: float = 1
     return v_name, rate_str, pitch_str
 
 
-async def synth_tts(text: str, voice_key: str, out_mp3: str, pitch_mult: float = 1.0, speed_mult: float = 1.0):
+def synth_elevenlabs_sync(text: str, api_key: str, out_mp3: str) -> bool:
+    if not api_key.strip():
+        return False
+    voice_id = "21m00Tcm4TlvDq8ikWAM"
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    payload = {
+        "text": text,
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "xi-api-key": api_key.strip(),
+            "Accept": "audio/mpeg",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = resp.read()
+        if len(data) > 500:
+            Path(out_mp3).write_bytes(data)
+            return True
+    except Exception:
+        return False
+    return False
+
+
+async def synth_tts(
+    text: str,
+    voice_key: str,
+    out_mp3: str,
+    pitch_mult: float = 1.0,
+    speed_mult: float = 1.0,
+    elevenlabs_key: str = "",
+):
+    if elevenlabs_key.strip():
+        ok = await asyncio.to_thread(synth_elevenlabs_sync, text, elevenlabs_key, out_mp3)
+        if ok:
+            return
     v_name, rate_str, pitch_str = resolve_voice(voice_key, pitch_mult, speed_mult)
     comm = edge_tts.Communicate(text=text, voice=v_name, rate=rate_str, pitch=pitch_str)
     await comm.save(out_mp3)
-
-
-def _elevenlabs_clone_and_tts_sync(
-    api_key: str,
-    sample_path: str | None,
-    text: str,
-    out_mp3: str,
-    cached_voice_id: str | None = None,
-) -> str:
-    voice_id = cached_voice_id
-    if not voice_id:
-        if not sample_path or not os.path.exists(sample_path):
-            raise RuntimeError("အသံနမူနာဖိုင် မတွေ့ပါ။")
-        clean_mp3 = sample_path + "_clean.mp3"
-        subprocess.run(
-            ["ffmpeg", "-y", "-i", sample_path, "-t", "60", "-ac", "1", "-ar", "44100", "-b:a", "128k", clean_mp3],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
-        boundary = f"----PenoBoundary{uuid.uuid4().hex}"
-        with open(clean_mp3, "rb") as sf:
-            sample_bytes = sf.read()
-        parts = [
-            f'--{boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\nPenoUserVoice\r\n'.encode(),
-            f'--{boundary}\r\nContent-Disposition: form-data; name="remove_background_noise"\r\n\r\ntrue\r\n'.encode(),
-            f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="sample.mp3"\r\nContent-Type: audio/mpeg\r\n\r\n'.encode()
-            + sample_bytes
-            + b"\r\n",
-            f"--{boundary}--\r\n".encode(),
-        ]
-        body = b"".join(parts)
-        req_add = urllib.request.Request(
-            "https://api.elevenlabs.io/v1/voices/add",
-            data=body,
-            headers={
-                "xi-api-key": api_key,
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req_add, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        voice_id = data.get("voice_id")
-        if not voice_id:
-            raise RuntimeError("ElevenLabs Voice Clone မအောင်မြင်ပါ။")
-
-    for model_id in ("eleven_v3", "eleven_multilingual_v2"):
-        payload = json.dumps({
-            "text": text,
-            "model_id": model_id,
-            "voice_settings": {"stability": 0.5, "similarity_boost": 0.8},
-        }).encode("utf-8")
-        req_tts = urllib.request.Request(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
-            data=payload,
-            headers={
-                "xi-api-key": api_key,
-                "Content-Type": "application/json",
-                "Accept": "audio/mpeg",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req_tts, timeout=90) as resp:
-                with open(out_mp3, "wb") as out_f:
-                    out_f.write(resp.read())
-            return voice_id
-        except urllib.error.HTTPError as he:
-            if model_id == "eleven_v3" and he.code in (400, 422):
-                continue
-            err_body = he.read().decode("utf-8", errors="ignore")
-            raise RuntimeError(f"ElevenLabs Error ({he.code}): {err_body[:180]}")
-    return voice_id
 
 
 def render_subtitle_png(
@@ -469,9 +517,11 @@ def render_subtitle_png(
     sub_bg: str = "#000000B8",
 ):
     safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    font_desc = f"{FONT_MAP.get(font_family, 'Padauk Bold')} {max(12, min(40, font_size))}"
+    font_name, spacing = FONT_MAP.get(font_family, ("Padauk Bold", 0))
+    font_desc = f"{font_name} {max(12, min(40, font_size))}"
     bg_arg = "#00000000" if sub_bg == "none" else sub_bg
-    markup = f'<span font_desc="{font_desc}" foreground="{sub_color}">{safe_text}</span>'
+    ls_attr = f' letter_spacing="{spacing * 1024}"' if spacing else ""
+    markup = f'<span font_desc="{font_desc}" foreground="{sub_color}"{ls_attr}>{safe_text}</span>'
     subprocess.run(
         [
             "pango-view",
@@ -526,19 +576,34 @@ def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key:
         Path(out_img).write_bytes(resp.read())
 
 
+@app.get("/app", response_class=HTMLResponse)
+@app.get("/ui", response_class=HTMLResponse)
+def serve_web_app():
+    idx = Path(__file__).parent / "index.html"
+    if not idx.exists():
+        return HTMLResponse("<h3>index.html not found</h3>", status_code=404)
+    return HTMLResponse(
+        content=idx.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/")
 def health_check():
-    return {"status": "ok", "service": "PENO AI STUDIO PRO"}
+    prune_stale_state()
+    return {"status": "ok", "service": "PENO AI STUDIO PRO", "version": "6.3"}
 
 
 @app.post("/recap_upload_init")
 def recap_upload_init(req: UploadInitReq):
+    prune_stale_state()
     upload_id = uuid.uuid4().hex[:12]
     workdir = tempfile.mkdtemp(prefix="peno_up_")
     UPLOADS[upload_id] = {
         "workdir": workdir,
         "path": os.path.join(workdir, "input.mp4"),
         "title": req.filename or "video.mp4",
+        "created_at": time.time(),
     }
     return {"upload_id": upload_id}
 
@@ -568,6 +633,7 @@ def project_upload_commit(upload_id: str):
         "duration": dur,
         "audio": None,
         "logo": None,
+        "created_at": time.time(),
     }
     return {"project_id": pid, "title": up["title"], "duration": dur}
 
@@ -601,6 +667,7 @@ def fallback_scrape_video(url: str, out_vid: str) -> bool:
 
 @app.post("/project_import_url")
 async def project_import_url(req: ImportUrlReq):
+    prune_stale_state()
     url = req.url.strip()
     if not url:
         raise HTTPException(status_code=400, detail="Video Link ထည့်ပေးပါ။")
@@ -615,10 +682,13 @@ async def project_import_url(req: ImportUrlReq):
             "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
             "-f", "best[ext=mp4]/mp4/best",
             "--max-filesize", "300M",
+            "--print", "after_move:title",
             "-o", out_vid,
             url,
         ]
         res = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+        if res.returncode == 0 and res.stdout.strip():
+            title = res.stdout.strip().splitlines()[-1][:80] or title
         if res.returncode != 0 or not os.path.exists(out_vid):
             ok = await asyncio.to_thread(fallback_scrape_video, url, out_vid)
             if not ok:
@@ -632,6 +702,7 @@ async def project_import_url(req: ImportUrlReq):
             "duration": dur,
             "audio": None,
             "logo": None,
+            "created_at": time.time(),
         }
         return {"project_id": pid, "title": title, "duration": dur}
     except Exception as e:
@@ -692,19 +763,6 @@ async def project_upload_audio(project_id: str, file: UploadFile = File(...)):
     return {"ok": True}
 
 
-@app.post("/project_upload_voice_sample/{project_id}")
-async def project_upload_voice_sample(project_id: str, file: UploadFile = File(...)):
-    proj = PROJECTS.get(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
-    out_sample = os.path.join(proj["workdir"], "voice_sample" + (Path(file.filename or ".mp3").suffix or ".mp3"))
-    with open(out_sample, "wb") as f:
-        f.write(await file.read())
-    proj["voice_sample"] = out_sample
-    proj["cloned_voice_id"] = None
-    return {"ok": True}
-
-
 @app.post("/project_upload_logo/{project_id}")
 async def project_upload_logo(project_id: str, file: UploadFile = File(...)):
     proj = PROJECTS.get(project_id)
@@ -728,16 +786,20 @@ async def project_transcript(project_id: str, req: TranscriptReq):
     proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
     if not os.path.exists(proxy):
         await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
-    file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
-    transcript = await asyncio.to_thread(
-        call_gemini,
-        req.gemini_key,
-        [
+    try:
+        file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
+        g_parts = [
             {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
             {"text": "Transcribe and describe what happens in this video chronologically with timestamps."},
-        ],
-        False,
-    )
+        ]
+    except Exception:
+        kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 10)
+        if not kf_parts:
+            raise
+        g_parts = kf_parts + [
+            {"text": "Describe what happens across these chronological video frames with timestamps."}
+        ]
+    transcript = await asyncio.to_thread(call_gemini, req.gemini_key, g_parts, False)
     manual_prompt = (
         f"Write a natural engaging {lang_name} movie recap / subtitle script (separated by new lines, 1-2 sentences per line) "
         f"based on this video transcript:\n\n{transcript}"
@@ -779,13 +841,15 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         else:
             if not req.gemini_key.strip():
                 raise RuntimeError("Gemini API Key ထည့်ပေးပါ။")
-            file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
-            raw = await asyncio.to_thread(
-                call_gemini,
-                req.gemini_key,
-                [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}],
-                True,
-            )
+            try:
+                file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
+                g_parts = [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}]
+            except Exception:
+                kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 10)
+                if not kf_parts:
+                    raise
+                g_parts = kf_parts + [{"text": prompt}]
+            raw = await asyncio.to_thread(call_gemini, req.gemini_key, g_parts, True)
         data = parse_json_text(raw)
         lines = []
         for item in data.get("lines", []):
@@ -812,7 +876,7 @@ async def project_analyze_start(project_id: str, req: AnalyzeReq):
     if not proj:
         raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
     job_id = uuid.uuid4().hex[:12]
-    JOBS[job_id] = {"status": "processing", "message": "⏳ စတင်နေပါတယ်...", "lines": []}
+    JOBS[job_id] = {"status": "processing", "message": "⏳ စတင်နေပါတယ်...", "lines": [], "created_at": time.time()}
     asyncio.create_task(run_analyze_job(job_id, proj, req))
     return {"job_id": job_id}
 
@@ -830,58 +894,92 @@ async def voice_preview(req: VoicePreviewReq):
     workdir = tempfile.mkdtemp(prefix="peno_vp_")
     out_mp3 = os.path.join(workdir, "preview.mp3")
     try:
-        await synth_tts(req.text or "မင်္ဂလာပါ", req.voice, out_mp3, req.voice_pitch, req.voice_speed)
+        await synth_tts(
+            req.text or "မင်္ဂလာပါ",
+            req.voice,
+            out_mp3,
+            req.voice_pitch,
+            req.voice_speed,
+            req.elevenlabs_key,
+        )
         return FileResponse(out_mp3, media_type="audio/mpeg", background=BackgroundTask(cleanup_dir, workdir))
     except Exception as e:
         cleanup_dir(workdir)
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def build_blur_regions(req: ExportReq) -> list[tuple[float, float, float, float]]:
+    if req.blur_eraser == "none":
+        return []
+    if req.blur_eraser == "auto_sub":
+        return [(0.50, 0.84, 0.84, 0.16)]
+    if req.blur_eraser == "auto_logo_tr":
+        return [(0.86, 0.10, 0.24, 0.14)]
+    if req.blur_eraser == "auto_both":
+        return [(0.50, 0.84, 0.84, 0.16), (0.86, 0.10, 0.24, 0.14)]
+    if req.blur_eraser == "manual":
+        return [(req.blur_x, req.blur_y, max(0.08, req.blur_w), max(0.05, req.blur_h))]
+    return []
+
+
 async def run_export_job(job_id: str, proj: dict, req: ExportReq):
     workdir = tempfile.mkdtemp(prefix="peno_exp_")
     try:
         in_vid = proj["video"]
-        sub_png = os.path.join(workdir, "sub.png")
-        has_sub = bool(req.lines)
-        if has_sub:
-            sub_text = "\n".join(req.lines[:3])
-            width_pt = 680 if req.aspect_ratio == "16:9" else 440
-            await asyncio.to_thread(
-                render_subtitle_png,
-                sub_text,
-                sub_png,
-                width_pt,
-                req.font_family,
-                req.font_size,
-                req.sub_color,
-                req.sub_bg,
-            )
+        raw_dur = proj.get("duration") or get_duration(in_vid)
+        eff_start = max(0.0, req.trim_start)
+        eff_end = req.trim_end if req.trim_end > eff_start else raw_dur
+        clip_dur = max(1.0, (eff_end - eff_start) / max(0.5, req.video_speed))
 
         audio_track = None
         if not req.sub_only:
             if req.use_custom_audio and proj.get("audio") and os.path.exists(proj["audio"]):
                 audio_track = proj["audio"]
-            elif req.use_voice_clone and proj.get("voice_sample") and os.path.exists(proj["voice_sample"]):
-                ekey = (req.elevenlabs_key or "").strip()
-                if not ekey:
-                    raise RuntimeError("ကိုယ်ပိုင်အသံနမူနာ (Voice Clone) သုံးရန် ⚙️ Engine ထဲတွင် ElevenLabs API Key ထည့်ပေးပါ (သို့မဟုတ် အသံသွင်းပြီးသားဖိုင် တိုက်ရိုက်ထည့်သုံးနိုင်ပါသည်)။")
-                if not req.lines:
-                    raise RuntimeError("AI စကားပြောခိုင်းရန် စာသား (Lines) အရင်ထုတ်ပါ။")
-                JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံနမူနာဖြင့် AI စကားပြော ဖန်တီးနေပါတယ်..."
-                audio_track = os.path.join(workdir, "cloned_tts.mp3")
-                vid = await asyncio.to_thread(
-                    _elevenlabs_clone_and_tts_sync,
-                    ekey,
-                    proj["voice_sample"],
-                    " ".join(req.lines),
-                    audio_track,
-                    proj.get("cloned_voice_id"),
-                )
-                proj["cloned_voice_id"] = vid
             elif req.lines:
                 JOBS[job_id]["message"] = "🎙️ AI အသံ ဖန်တီးနေပါတယ်..."
                 audio_track = os.path.join(workdir, "tts.mp3")
-                await synth_tts(" ".join(req.lines), req.voice, audio_track, req.voice_pitch, req.voice_speed)
+                await synth_tts(
+                    " ".join(req.lines),
+                    req.voice,
+                    audio_track,
+                    req.voice_pitch,
+                    req.voice_speed,
+                    req.elevenlabs_key,
+                )
+
+        target_dur = clip_dur
+        if audio_track and os.path.exists(audio_track):
+            aud_dur = get_duration(audio_track)
+            target_dur = min(clip_dur, aud_dur) if aud_dur > 0.5 else clip_dur
+
+        sub_items = []
+        clean_lines = [ln.strip() for ln in (req.lines or []) if ln.strip()]
+        if clean_lines:
+            JOBS[job_id]["message"] = f"💬 စာတန်းထိုး {len(clean_lines)} ကြောင်း ပြင်ဆင်နေပါတယ်..."
+            width_pt = 680 if req.aspect_ratio == "16:9" else 440
+
+            async def render_line_png(idx: int, txt: str):
+                p_out = os.path.join(workdir, f"sub_{idx}.png")
+                await asyncio.to_thread(
+                    render_subtitle_png,
+                    txt,
+                    p_out,
+                    width_pt,
+                    req.font_family,
+                    req.font_size,
+                    req.sub_color,
+                    req.sub_bg,
+                )
+                return p_out
+
+            png_paths = await asyncio.gather(*(render_line_png(i, t) for i, t in enumerate(clean_lines)))
+            weights = [max(4, len(t)) for t in clean_lines]
+            total_w = sum(weights) or 1
+            cur_t = 0.0
+            for i, p_out in enumerate(png_paths):
+                seg_t = (weights[i] / total_w) * target_dur
+                sub_items.append((p_out, cur_t, cur_t + seg_t))
+                cur_t += seg_t
 
         JOBS[job_id]["message"] = "🎬 ဗီဒီယို Edit + Export ပြုလုပ်နေပါတယ်..."
         vf_parts = []
@@ -901,20 +999,27 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             vf_parts.append("crop=trunc(iw*0.92/2)*2:trunc(ih*0.92/2)*2")
         if req.anti_copy or abs(req.brightness) > 0.005 or abs(req.contrast - 1.0) > 0.01 or abs(req.saturation - 1.0) > 0.01:
             vf_parts.append(f"eq=contrast={req.contrast}:saturation={req.saturation}:brightness={req.brightness}")
+        if req.blur_mode == "soft":
+            vf_parts.append("boxblur=1.5:1")
+        elif req.blur_mode == "strong":
+            vf_parts.append("boxblur=4:1")
         if abs(req.video_speed - 1.0) > 0.01:
             vf_parts.append(f"setpts=PTS/{req.video_speed}")
+        if req.fade_io:
+            vf_parts.append("fade=t=in:st=0:d=0.45")
 
         max_h = 480 if req.quality == "480p" else (1080 if req.quality == "1080p" else 720)
         if req.aspect_ratio == "9:16":
-            w, h = (480, 854) if req.quality == "480p" else ((1080, 1920) if req.quality == "1080p" else (720, 1280))
-            vf_parts.append(f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
+            out_w, out_h = (480, 854) if req.quality == "480p" else ((1080, 1920) if req.quality == "1080p" else (720, 1280))
         elif req.aspect_ratio == "16:9":
-            w, h = (854, 480) if req.quality == "480p" else ((1920, 1080) if req.quality == "1080p" else (1280, 720))
-            vf_parts.append(f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
+            out_w, out_h = (854, 480) if req.quality == "480p" else ((1920, 1080) if req.quality == "1080p" else (1280, 720))
         elif req.aspect_ratio == "1:1":
-            vf_parts.append(f"scale={max_h}:{max_h}:force_original_aspect_ratio=decrease,pad={max_h}:{max_h}:(ow-iw)/2:(oh-ih)/2")
+            out_w, out_h = max_h, max_h
         else:
-            vf_parts.append(f"scale=trunc(min({max_h}\\,iw)/2)*2:-2")
+            src_w, src_h = await asyncio.to_thread(get_video_dimensions, in_vid)
+            scale_r = min(1.0, max_h / max(src_w, src_h))
+            out_w = max(2, (int(src_w * scale_r) // 2) * 2)
+            out_h = max(2, (int(src_h * scale_r) // 2) * 2)
 
         inputs = []
         if req.trim_start > 0:
@@ -923,16 +1028,47 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             inputs += ["-to", str(req.trim_end)]
         inputs += ["-i", in_vid]
 
-        chain = f"[0:v]{','.join(vf_parts)}[base]"
+        pre_filter = ",".join(vf_parts) if vf_parts else "null"
+        if req.blur_mode == "bg_only" and req.aspect_ratio != "original":
+            chain = (
+                f"[0:v]{pre_filter},split=2[bg_src][fg_src];"
+                f"[bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=18:2[bg];"
+                f"[fg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base]"
+            )
+        else:
+            chain = (
+                f"[0:v]{pre_filter},"
+                f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,"
+                f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2[base]"
+            )
+
         last_v = "[base]"
         in_idx = 1
 
-        if has_sub:
-            inputs += ["-i", sub_png]
-            sx = max(0.05, min(0.95, req.sub_x))
-            sy = max(0.05, min(0.95, req.sub_y))
-            chain += f";{last_v}[{in_idx}:v]overlay=W*{sx}-w/2:H*{sy}-h/2[subv]"
-            last_v = "[subv]"
+        blur_regions = build_blur_regions(req)
+        for bi, (bx, by, bw, bh) in enumerate(blur_regions):
+            rw = max(16, int(out_w * bw) // 2 * 2)
+            rh = max(16, int(out_h * bh) // 2 * 2)
+            rx = max(0, min(out_w - rw, int(out_w * bx - rw / 2)))
+            ry = max(0, min(out_h - rh, int(out_h * by - rh / 2)))
+            chain += (
+                f";{last_v}split=2[bmain_{bi}][bsrc_{bi}];"
+                f"[bsrc_{bi}]crop={rw}:{rh}:{rx}:{ry},boxblur=12:2[bpatch_{bi}];"
+                f"[bmain_{bi}][bpatch_{bi}]overlay={rx}:{ry}[blured_{bi}]"
+            )
+            last_v = f"[blured_{bi}]"
+
+        sx = max(0.05, min(0.95, req.sub_x))
+        sy = max(0.05, min(0.95, req.sub_y))
+        for si, (p_out, t0, t1) in enumerate(sub_items):
+            inputs += ["-i", p_out]
+            next_v = f"[subv_{si}]"
+            chain += (
+                f";{last_v}[{in_idx}:v]overlay=W*{sx}-w/2:H*{sy}-h/2:"
+                f"enable='between(t,{t0:.2f},{t1:.2f})'{next_v}"
+            )
+            last_v = next_v
             in_idx += 1
 
         if proj.get("logo") and os.path.exists(proj["logo"]):
@@ -978,13 +1114,15 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             "-tune",
             "fastdecode",
             "-crf",
-            "28",
+            "27",
             "-threads",
             "0",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
             "aac",
+            "-movflags",
+            "+faststart",
             "-shortest",
             out_mp4,
         ]
@@ -1005,7 +1143,7 @@ async def project_export(project_id: str, req: ExportReq):
     if not proj:
         raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
     job_id = uuid.uuid4().hex[:12]
-    JOBS[job_id] = {"status": "processing", "message": "⏳ Export စတင်နေပါတယ်...", "out_mp4": None}
+    JOBS[job_id] = {"status": "processing", "message": "⏳ Export စတင်နေပါတယ်...", "out_mp4": None, "created_at": time.time()}
     asyncio.create_task(run_export_job(job_id, proj, req))
     return {"job_id": job_id}
 
@@ -1113,7 +1251,10 @@ async def run_generate_job(job_id: str, req: GenerateReq):
             for cp in clip_paths:
                 f.write(f"file '{cp}'\n")
         final_mp4 = os.path.join(workdir, "peno_ai_video.mp4")
-        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", final_mp4], check=True)
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", "-movflags", "+faststart", final_mp4],
+            check=True,
+        )
         JOBS[job_id]["status"] = "done"
         JOBS[job_id]["out_mp4"] = final_mp4
         JOBS[job_id]["workdir"] = workdir
@@ -1127,7 +1268,7 @@ async def run_generate_job(job_id: str, req: GenerateReq):
 @app.post("/generate_start")
 async def generate_start(req: GenerateReq):
     job_id = uuid.uuid4().hex[:12]
-    JOBS[job_id] = {"status": "processing", "message": "⏳ AI ဗီဒီယို စတင်နေပါတယ်...", "out_mp4": None}
+    JOBS[job_id] = {"status": "processing", "message": "⏳ AI ဗီဒီယို စတင်နေပါတယ်...", "out_mp4": None, "created_at": time.time()}
     asyncio.create_task(run_generate_job(job_id, req))
     return {"job_id": job_id}
 
