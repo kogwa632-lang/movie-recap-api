@@ -140,6 +140,7 @@ class ExportReq(BaseModel):
     voice_speed: float = 1.0
     elevenlabs_key: str = ""
     use_custom_audio: bool = False
+    use_voice_clone: bool = False
     sub_only: bool = False
     aspect_ratio: str = "9:16"
     quality: str = "720p"
@@ -248,6 +249,11 @@ def get_video_dimensions(media_path: str) -> tuple[int, int]:
         return max(2, int(w_str)), max(2, int(h_str))
     except Exception:
         return 1280, 720
+
+
+def get_key(req_val: str, env_name: str) -> str:
+    v = (req_val or "").strip()
+    return v if v else os.environ.get(env_name, "").strip()
 
 
 def parse_json_text(raw: str):
@@ -364,7 +370,7 @@ def upload_to_gemini_files(gemini_key: str, file_path: str, mime_type: str = "vi
     file_uri = file_obj["uri"]
     file_name = file_obj["name"]
 
-    for _ in range(45):
+    for _ in range(90):
         check_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={key_q}"
         with urllib.request.urlopen(check_url, timeout=30) as resp:
             st_data = json.loads(resp.read().decode("utf-8"))
@@ -373,7 +379,7 @@ def upload_to_gemini_files(gemini_key: str, file_path: str, mime_type: str = "vi
             return file_uri
         if state == "FAILED":
             raise RuntimeError("Gemini က ဗီဒီယိုကို ဖတ်မရပါ။")
-        time.sleep(2)
+        time.sleep(0.8)
     raise RuntimeError("Gemini File processing အချိန်ကြာလွန်းနေပါသည်။")
 
 
@@ -385,9 +391,9 @@ def make_gemini_proxy(in_vid: str, out_proxy: str):
             "-i",
             in_vid,
             "-vf",
-            "scale=trunc(min(320\\,iw)/2)*2:-2,format=yuv420p",
+            "scale=trunc(min(240\\,iw)/2)*2:-2,format=yuv420p",
             "-r",
-            "4",
+            "2",
             "-c:v",
             "libx264",
             "-profile:v",
@@ -399,7 +405,7 @@ def make_gemini_proxy(in_vid: str, out_proxy: str):
             "-preset",
             "ultrafast",
             "-crf",
-            "32",
+            "36",
             "-movflags",
             "+faststart",
             "-threads",
@@ -409,7 +415,7 @@ def make_gemini_proxy(in_vid: str, out_proxy: str):
             "-ac",
             "1",
             "-b:a",
-            "48k",
+            "32k",
             out_proxy,
         ],
         check=True,
@@ -507,6 +513,80 @@ async def synth_tts(
     await comm.save(out_mp3)
 
 
+def _elevenlabs_clone_and_tts_sync(
+    api_key: str,
+    sample_path: str | None,
+    text: str,
+    out_mp3: str,
+    cached_voice_id: str | None = None,
+) -> str:
+    voice_id = cached_voice_id
+    if not voice_id:
+        if not sample_path or not os.path.exists(sample_path):
+            raise RuntimeError("အသံနမူနာဖိုင် မတွေ့ပါ။")
+        clean_mp3 = sample_path + "_clean.mp3"
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", sample_path, "-t", "60", "-ac", "1", "-ar", "44100", "-b:a", "128k", clean_mp3],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        boundary = f"----PenoBoundary{uuid.uuid4().hex}"
+        with open(clean_mp3, "rb") as sf:
+            sample_bytes = sf.read()
+        parts = [
+            f'--{boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\nPenoUserVoice\r\n'.encode(),
+            f'--{boundary}\r\nContent-Disposition: form-data; name="remove_background_noise"\r\n\r\ntrue\r\n'.encode(),
+            f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="sample.mp3"\r\nContent-Type: audio/mpeg\r\n\r\n'.encode()
+            + sample_bytes
+            + b"\r\n",
+            f"--{boundary}--\r\n".encode(),
+        ]
+        body = b"".join(parts)
+        req_add = urllib.request.Request(
+            "https://api.elevenlabs.io/v1/voices/add",
+            data=body,
+            headers={
+                "xi-api-key": api_key,
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req_add, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        voice_id = data.get("voice_id")
+        if not voice_id:
+            raise RuntimeError("ElevenLabs Voice Clone မအောင်မြင်ပါ။")
+
+    for model_id in ("eleven_v3", "eleven_multilingual_v2"):
+        payload = json.dumps({
+            "text": text,
+            "model_id": model_id,
+            "voice_settings": {"stability": 0.5, "similarity_boost": 0.8},
+        }).encode("utf-8")
+        req_tts = urllib.request.Request(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+            data=payload,
+            headers={
+                "xi-api-key": api_key,
+                "Content-Type": "application/json",
+                "Accept": "audio/mpeg",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req_tts, timeout=90) as resp:
+                with open(out_mp3, "wb") as out_f:
+                    out_f.write(resp.read())
+            return voice_id
+        except urllib.error.HTTPError as he:
+            if model_id == "eleven_v3" and he.code in (400, 422):
+                continue
+            err_body = he.read().decode("utf-8", errors="ignore")
+            raise RuntimeError(f"ElevenLabs Error ({he.code}): {err_body[:180]}")
+    return voice_id
+
+
 def render_subtitle_png(
     text: str,
     out_png: str,
@@ -591,7 +671,16 @@ def serve_web_app():
 @app.get("/")
 def health_check():
     prune_stale_state()
-    return {"status": "ok", "service": "PENO AI STUDIO PRO", "version": "6.3"}
+    return {
+        "status": "ok",
+        "service": "PENO AI STUDIO PRO",
+        "version": "6.3",
+        "server_keys": {
+            "gemini": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+            "openai": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+            "elevenlabs": bool(os.environ.get("ELEVENLABS_API_KEY", "").strip()),
+        },
+    }
 
 
 @app.post("/recap_upload_init")
@@ -756,10 +845,34 @@ async def project_upload_audio(project_id: str, file: UploadFile = File(...)):
     proj = PROJECTS.get(project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
-    out_aud = os.path.join(proj["workdir"], "custom_audio" + Path(file.filename or ".mp3").suffix)
-    with open(out_aud, "wb") as f:
+    raw_aud = os.path.join(proj["workdir"], "raw_audio" + (Path(file.filename or ".webm").suffix or ".webm"))
+    out_mp3 = os.path.join(proj["workdir"], "custom_audio.mp3")
+    with open(raw_aud, "wb") as f:
         f.write(await file.read())
-    proj["audio"] = out_aud
+    try:
+        await asyncio.to_thread(
+            subprocess.run,
+            ["ffmpeg", "-y", "-i", raw_aud, "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", out_mp3],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        proj["audio"] = out_mp3
+    except Exception:
+        proj["audio"] = raw_aud
+    return {"ok": True}
+
+
+@app.post("/project_upload_voice_sample/{project_id}")
+async def project_upload_voice_sample(project_id: str, file: UploadFile = File(...)):
+    proj = PROJECTS.get(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
+    out_sample = os.path.join(proj["workdir"], "voice_sample" + (Path(file.filename or ".mp3").suffix or ".mp3"))
+    with open(out_sample, "wb") as f:
+        f.write(await file.read())
+    proj["voice_sample"] = out_sample
+    proj["cloned_voice_id"] = None
     return {"ok": True}
 
 
@@ -780,14 +893,15 @@ async def project_transcript(project_id: str, req: TranscriptReq):
     proj = PROJECTS.get(project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
-    if not req.gemini_key.strip():
+    gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
+    if not gkey:
         raise HTTPException(status_code=400, detail="Gemini Key ထည့်ပေးပါ။")
     lang_name = LANG_NAMES.get(req.language, "Burmese")
     proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
     if not os.path.exists(proxy):
         await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
     try:
-        file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
+        file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, proxy, "video/mp4")
         g_parts = [
             {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}},
             {"text": "Transcribe and describe what happens in this video chronologically with timestamps."},
@@ -799,7 +913,7 @@ async def project_transcript(project_id: str, req: TranscriptReq):
         g_parts = kf_parts + [
             {"text": "Describe what happens across these chronological video frames with timestamps."}
         ]
-    transcript = await asyncio.to_thread(call_gemini, req.gemini_key, g_parts, False)
+    transcript = await asyncio.to_thread(call_gemini, gkey, g_parts, False)
     manual_prompt = (
         f"Write a natural engaging {lang_name} movie recap / subtitle script (separated by new lines, 1-2 sentences per line) "
         f"based on this video transcript:\n\n{transcript}"
@@ -820,10 +934,7 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         dur = proj["duration"]
         seg_count = max(3, min(20, int(dur // 10) + 1))
 
-        JOBS[job_id]["message"] = "⏳ ဗီဒီယိုကို AI ကြည့်ရှုနိုင်အောင် ပြင်ဆင်နေပါတယ်..."
-        proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
-        if not os.path.exists(proxy):
-            await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
+        JOBS[job_id]["message"] = "⚡ ဗီဒီယိုကို အမြန်ဆုံး စစ်ဆေးနေပါတယ်..."
 
         style_desc = (
             f"natural engaging {lang_name} movie recap narration"
@@ -836,20 +947,23 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         )
 
         JOBS[job_id]["message"] = f"🤖 {lang_name} ဖြင့် စာသားထုတ်နေပါတယ်..."
-        if req.ai_provider == "openai" and req.openai_key.strip():
-            raw = await asyncio.to_thread(call_openai_compat, req.openai_key, prompt)
+        gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
+        okey = get_key(req.openai_key, "OPENAI_API_KEY")
+        if req.ai_provider == "openai" and okey:
+            raw = await asyncio.to_thread(call_openai_compat, okey, prompt)
         else:
-            if not req.gemini_key.strip():
+            if not gkey:
                 raise RuntimeError("Gemini API Key ထည့်ပေးပါ။")
-            try:
-                file_uri = await asyncio.to_thread(upload_to_gemini_files, req.gemini_key, proxy, "video/mp4")
-                g_parts = [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}]
-            except Exception:
-                kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 10)
-                if not kf_parts:
-                    raise
+            kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 8)
+            if kf_parts:
                 g_parts = kf_parts + [{"text": prompt}]
-            raw = await asyncio.to_thread(call_gemini, req.gemini_key, g_parts, True)
+            else:
+                proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
+                if not os.path.exists(proxy):
+                    await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
+                file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, proxy, "video/mp4")
+                g_parts = [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}]
+            raw = await asyncio.to_thread(call_gemini, gkey, g_parts, True)
         data = parse_json_text(raw)
         lines = []
         for item in data.get("lines", []):
@@ -900,7 +1014,7 @@ async def voice_preview(req: VoicePreviewReq):
             out_mp3,
             req.voice_pitch,
             req.voice_speed,
-            req.elevenlabs_key,
+            get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY"),
         )
         return FileResponse(out_mp3, media_type="audio/mpeg", background=BackgroundTask(cleanup_dir, workdir))
     except Exception as e:
@@ -935,6 +1049,23 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
         if not req.sub_only:
             if req.use_custom_audio and proj.get("audio") and os.path.exists(proj["audio"]):
                 audio_track = proj["audio"]
+            elif req.use_voice_clone and proj.get("voice_sample") and os.path.exists(proj["voice_sample"]):
+                ekey = get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY")
+                if not ekey:
+                    raise RuntimeError("အသံနမူနာ (Voice Clone) သုံးရန် ⚙️ Engine ထဲတွင် ElevenLabs API Key ထည့်ပေးပါ (သို့မဟုတ် 🎤 ကိုယ်ပိုင်အသံ တိုက်ရိုက်သုံးနိုင်ပါသည်)။")
+                if not req.lines:
+                    raise RuntimeError("AI စကားပြောခိုင်းရန် စာသား (Lines) အရင်ထုတ်ပါ။")
+                JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံနမူနာဖြင့် AI စကားပြော ဖန်တီးနေပါတယ်..."
+                audio_track = os.path.join(workdir, "cloned_tts.mp3")
+                vid = await asyncio.to_thread(
+                    _elevenlabs_clone_and_tts_sync,
+                    ekey,
+                    proj["voice_sample"],
+                    " ".join(req.lines),
+                    audio_track,
+                    proj.get("cloned_voice_id"),
+                )
+                proj["cloned_voice_id"] = vid
             elif req.lines:
                 JOBS[job_id]["message"] = "🎙️ AI အသံ ဖန်တီးနေပါတယ်..."
                 audio_track = os.path.join(workdir, "tts.mp3")
@@ -1032,14 +1163,14 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
         if req.blur_mode == "bg_only" and req.aspect_ratio != "original":
             chain = (
                 f"[0:v]{pre_filter},split=2[bg_src][fg_src];"
-                f"[bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=18:2[bg];"
+                f"[bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={out_w}:{out_h},boxblur=18:2[bg];"
                 f"[fg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];"
                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base]"
             )
         else:
             chain = (
                 f"[0:v]{pre_filter},"
-                f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,"
+                f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
                 f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2[base]"
             )
 
@@ -1107,14 +1238,16 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             "-filter_complex",
             chain,
             *map_args,
+            "-r",
+            "20" if req.quality == "480p" else "24",
             "-c:v",
             "libx264",
             "-preset",
             "ultrafast",
             "-tune",
-            "fastdecode",
+            "zerolatency",
             "-crf",
-            "27",
+            "29",
             "-threads",
             "0",
             "-pix_fmt",
@@ -1176,10 +1309,15 @@ async def run_generate_job(job_id: str, req: GenerateReq):
             "'image_prompt' (detailed cinematic English image prompt, no text)."
         )
         JOBS[job_id]["message"] = f"🤖 {lang_name} ဇာတ်ညွှန်း ရေးနေပါတယ်..."
-        if req.ai_provider == "openai" and req.openai_key.strip():
-            raw = await asyncio.to_thread(call_openai_compat, req.openai_key, prompt)
+        gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
+        okey = get_key(req.openai_key, "OPENAI_API_KEY")
+        pkey = get_key(req.pollinations_key, "POLLINATIONS_API_KEY")
+        if req.ai_provider == "openai" and okey:
+            raw = await asyncio.to_thread(call_openai_compat, okey, prompt)
         else:
-            raw = await asyncio.to_thread(call_gemini, req.gemini_key, [{"text": prompt}], True)
+            if not gkey:
+                raise RuntimeError("Gemini API Key ထည့်ပေးပါ။")
+            raw = await asyncio.to_thread(call_gemini, gkey, [{"text": prompt}], True)
         scenes = parse_json_text(raw).get("scenes", [])[: req.scene_count]
         if not scenes:
             raise RuntimeError("Script ထုတ်မရပါ။")
@@ -1197,7 +1335,7 @@ async def run_generate_job(job_id: str, req: GenerateReq):
             clip_path = os.path.join(workdir, f"clip_{idx}.mp4")
 
             await asyncio.gather(
-                asyncio.to_thread(fetch_pollinations_image, img_prompt, img_path, img_w, img_h, req.pollinations_key),
+                asyncio.to_thread(fetch_pollinations_image, img_prompt, img_path, img_w, img_h, pkey),
                 synth_tts(narration, req.voice, mp3_path),
                 asyncio.to_thread(render_subtitle_png, narration, sub_path, sub_pt, req.font_family, req.font_size),
             )
@@ -1224,12 +1362,16 @@ async def run_generate_job(job_id: str, req: GenerateReq):
                     "2:a",
                     "-t",
                     f"{dur:.2f}",
+                    "-r",
+                    "12",
                     "-c:v",
                     "libx264",
                     "-preset",
                     "ultrafast",
+                    "-tune",
+                    "zerolatency",
                     "-crf",
-                    "28",
+                    "29",
                     "-threads",
                     "0",
                     "-pix_fmt",
