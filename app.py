@@ -418,7 +418,7 @@ def make_gemini_proxy(in_vid: str, out_proxy: str):
 
 def extract_keyframe_parts(video_path: str, workdir: str, num_frames: int = 8):
     import base64
-    dur = max(1.0, probe_duration(video_path))
+    dur = max(1.0, get_duration(video_path))
     parts = []
     for i in range(num_frames):
         ts = round((i + 0.5) * dur / num_frames, 2)
