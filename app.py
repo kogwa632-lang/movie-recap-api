@@ -255,6 +255,9 @@ class VoicePreviewReq(BaseModel):
     text: str = "မင်္ဂလာပါ"
     elevenlabs_key: str = ""
     gemini_key: str = ""
+    use_voice_clone: bool = False
+    project_id: str = ""
+    hf_clone_url: str = ""
 
 
 class ExportReq(BaseModel):
@@ -1398,15 +1401,59 @@ async def voice_preview(req: VoicePreviewReq):
     workdir = tempfile.mkdtemp(prefix="peno_vp_")
     out_mp3 = os.path.join(workdir, "preview.mp3")
     try:
-        await synth_tts(
-            req.text or "မင်္ဂလာပါ",
-            req.voice,
-            out_mp3,
-            req.voice_pitch,
-            req.voice_speed,
-            get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY"),
-            get_key(req.gemini_key, "GEMINI_API_KEY"),
-        )
+        if req.use_voice_clone:
+            proj = PROJECTS.get(req.project_id) if req.project_id else None
+            sample_file = (proj or {}).get("voice_sample") or (proj or {}).get("audio")
+            if not sample_file or not os.path.exists(sample_file):
+                raise RuntimeError("အသံနမူနာဖိုင် မတွေ့ပါ — ကိုယ်ပိုင်အသံ အရင်ရွေးချယ်ပါ။")
+            ekey = get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY")
+            hf_url = get_key(req.hf_clone_url, "HF_VOICE_CLONE_URL")
+            used_clone = False
+            clone_err = ""
+            if hf_url:
+                try:
+                    f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
+                    base_v = "my-MM-ThihaNeural" if f0 < 165.0 else "my-MM-NilarNeural"
+                    used_clone = await asyncio.to_thread(
+                        _hf_openvoice_clone_sync,
+                        hf_url,
+                        sample_file,
+                        req.text or "မင်္ဂလာပါ",
+                        out_mp3,
+                        base_v,
+                    )
+                except Exception as ce:
+                    clone_err = str(ce)
+                    used_clone = False
+            if not used_clone and ekey:
+                try:
+                    await asyncio.to_thread(
+                        _elevenlabs_clone_and_tts_sync,
+                        ekey,
+                        sample_file,
+                        req.text or "မင်္ဂလာပါ",
+                        out_mp3,
+                        (proj or {}).get("cloned_voice_id"),
+                    )
+                    used_clone = True
+                except Exception as ee:
+                    clone_err = str(ee)
+                    used_clone = False
+            if not used_clone:
+                raise RuntimeError(
+                    "🧬 Voice Clone Server မချိတ်ဆက်နိုင်ပါ — Colab ကို ပြန်ဖွင့်ပြီး URL အသစ်ထည့်ပါ"
+                    + (f" ({clone_err[:90]})" if clone_err else "")
+                )
+        else:
+            await synth_tts(
+                req.text or "မင်္ဂလာပါ",
+                req.voice,
+                out_mp3,
+                req.voice_pitch,
+                req.voice_speed,
+                get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY"),
+                get_key(req.gemini_key, "GEMINI_API_KEY"),
+            )
         return FileResponse(out_mp3, media_type="audio/mpeg", background=BackgroundTask(cleanup_dir, workdir))
     except Exception as e:
         cleanup_dir(workdir)
@@ -1480,23 +1527,8 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
                         used_clone = False
                 if not used_clone:
                     if not ekey and not hf_url:
-                        raise RuntimeError("🧬 Voice Clone အတွက် Free Hugging Face Space URL (hf_space) သို့မဟုတ် ElevenLabs API Key ထည့်ပေးပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
-                    JOBS[job_id]["message"] = "🧬 အသံနမူနာ Pitch/Timbre ကို တိုင်းတာပြီး AI Voice Clone ဖန်တီးနေပါတယ်..."
-                    f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
-                    is_male = f0 < 165.0
-                    matched_voice = "my-MM-ThihaNeural" if is_male else "my-MM-NilarNeural"
-                    base_f0 = 120.0 if is_male else 210.0
-                    hz_shift = max(-35, min(35, int(round(f0 - base_f0))))
-                    spd_pct = int(round((req.voice_speed - 1.0) * 100)) if abs(req.voice_speed - 1.0) > 0.01 else 12
-                    raw_clone = os.path.join(workdir, "cloned_raw.mp3")
-                    comm = edge_tts.Communicate(
-                        text=" ".join(req.lines),
-                        voice=matched_voice,
-                        rate=f"{spd_pct:+d}%",
-                        pitch=f"{hz_shift:+d}Hz",
-                    )
-                    await comm.save(raw_clone)
-                    await asyncio.to_thread(apply_peno_vocal_master, raw_clone, audio_track, "peno_boy" if is_male else "peno_girl")
+                        raise RuntimeError("🧬 Voice Clone အတွက် OpenVoice Colab URL သို့မဟုတ် ElevenLabs API Key ထည့်ပေးပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
+                    raise RuntimeError("🧬 Voice Clone Server (Colab URL) မချိတ်ဆက်နိုင်ပါ — Colab ကို ပြန်ဖွင့်ပြီး URL အသစ်ထည့်ပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
             elif req.use_custom_audio and proj.get("audio") and os.path.exists(proj["audio"]):
                 audio_track = proj["audio"]
             elif req.lines:
@@ -1526,7 +1558,7 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             out_w, out_h = max_h, max_h
         else:
             src_w, src_h = await asyncio.to_thread(get_video_dimensions, in_vid)
-            scale_r = min(1.0, max_h / max(src_w, src_h))
+            scale_r = min(1.0, max_h / max(1, min(src_w, src_h)))
             out_w = max(2, (int(src_w * scale_r) // 2) * 2)
             out_h = max(2, (int(src_h * scale_r) // 2) * 2)
 
