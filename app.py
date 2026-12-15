@@ -319,6 +319,7 @@ class GenerateReq(BaseModel):
     font_family: str = "padauk_bold"
     font_size: int = 22
     watermark: str = ""
+    logo_b64: str = ""
 
 
 def cleanup_dir(path: str):
@@ -1979,11 +1980,42 @@ async def run_generate_job(job_id: str, req: GenerateReq):
         with open(concat_txt, "w", encoding="utf-8") as f:
             for cp in clip_paths:
                 f.write(f"file '{cp}'\n")
-        final_mp4 = os.path.join(workdir, "peno_ai_video.mp4")
+        concat_mp4 = os.path.join(workdir, "peno_ai_concat.mp4")
         subprocess.run(
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", "-movflags", "+faststart", final_mp4],
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", "-movflags", "+faststart", concat_mp4],
             check=True,
         )
+        final_mp4 = os.path.join(workdir, "peno_ai_video.mp4")
+        has_logo = bool((req.logo_b64 or "").strip())
+        has_wm = bool((req.watermark or "").strip())
+        if has_logo or has_wm:
+            import base64
+            ov_inputs = ["-i", concat_mp4]
+            ov_chain = "[0:v]null[base]"
+            ov_last = "[base]"
+            ov_idx = 1
+            if has_logo:
+                b64_data = req.logo_b64.split(",", 1)[-1]
+                logo_path = os.path.join(workdir, "ai_logo.png")
+                with open(logo_path, "wb") as lf:
+                    lf.write(base64.b64decode(b64_data))
+                ov_inputs += ["-i", logo_path]
+                ov_chain += f";[{ov_idx}:v]scale=96:-1[alg];{ov_last}[alg]overlay=W-w-20:20[algv]"
+                ov_last = "[algv]"
+                ov_idx += 1
+            if has_wm:
+                wm_png = os.path.join(workdir, "ai_wm.png")
+                await asyncio.to_thread(render_watermark_png, req.watermark.strip(), wm_png)
+                ov_inputs += ["-i", wm_png]
+                ov_chain += f";{ov_last}[{ov_idx}:v]overlay=20:20[awmv]"
+                ov_last = "[awmv]"
+            subprocess.run(
+                ["ffmpeg", "-y", *ov_inputs, "-filter_complex", ov_chain, "-map", ov_last, "-map", "0:a?",
+                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-c:a", "copy", "-movflags", "+faststart", final_mp4],
+                check=True,
+            )
+        else:
+            os.replace(concat_mp4, final_mp4)
         JOBS[job_id]["status"] = "done"
         JOBS[job_id]["out_mp4"] = final_mp4
         JOBS[job_id]["workdir"] = workdir
