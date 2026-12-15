@@ -1045,6 +1045,38 @@ def serve_web_app():
 
 
 
+
+@app.get("/api/sub_preview_png")
+async def get_sub_preview_png(
+    text: str = "စာတန်းထိုး နမူနာ",
+    font_family: str = "noto_serif_bold",
+    font_size: int = 20,
+    sub_color: str = "#FACC15",
+    sub_bg: str = "#000000B8",
+):
+    workdir = tempfile.mkdtemp(prefix="peno_subp_")
+    out_png = os.path.join(workdir, "sub.png")
+    try:
+        await asyncio.to_thread(
+            render_subtitle_png,
+            text[:120],
+            out_png,
+            400,
+            font_family,
+            max(12, min(30, font_size)),
+            sub_color,
+            sub_bg,
+        )
+        return FileResponse(
+            out_png,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=300"},
+            background=BackgroundTask(cleanup_dir, workdir),
+        )
+    except Exception as e:
+        cleanup_dir(workdir)
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/api/fonts/{font_key}.ttf")
 async def get_custom_font(font_key: str):
     if font_key not in USER_FONT_FILES and font_key not in CUSTOM_FONT_URLS:
@@ -1221,6 +1253,90 @@ async def video_search(req: VideoSearchReq):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Video Search Error: {str(e)}")
 
+
+
+class AiThumbReq(BaseModel):
+    lines: list[str] = []
+    gemini_key: str = ""
+    pollinations_key: str = ""
+
+
+@app.post("/project_ai_thumbnail/{project_id}")
+async def project_ai_thumbnail(project_id: str, req: AiThumbReq):
+    proj = PROJECTS.get(project_id)
+    if not proj or not os.path.exists(proj["video"]):
+        raise HTTPException(status_code=404, detail="Project ဗီဒီယို မတွေ့ပါ။")
+    in_vid = proj["video"]
+    dur = proj.get("duration") or get_duration(in_vid) or 10.0
+    workdir = tempfile.mkdtemp(prefix="peno_thumb_")
+    frame_jpg = os.path.join(workdir, "frame.jpg")
+    out_jpg = os.path.join(workdir, "thumb.jpg")
+    try:
+        seek_t = max(0.5, min(dur * 0.35, dur - 0.5))
+        await asyncio.to_thread(
+            subprocess.run,
+            [
+                "ffmpeg", "-y", "-ss", f"{seek_t:.2f}", "-i", in_vid,
+                "-frames:v", "1", "-vf", "scale='min(720,iw)':-2,eq=contrast=1.12:saturation=1.18",
+                "-q:v", "2", frame_jpg,
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
+        pkey = get_key(req.pollinations_key, "POLLINATIONS_API_KEY")
+        prompt_text = ""
+        if gkey and os.path.exists(frame_jpg):
+            try:
+                import base64
+                b64 = base64.b64encode(Path(frame_jpg).read_bytes()).decode("ascii")
+                ctx = " ".join(req.lines[:3])[:260] if req.lines else ""
+                body = {
+                    "contents": [{
+                        "parts": [
+                            {"text": f"Describe this exact movie scene in 15-25 English words as a dramatic cinematic movie poster prompt (preserve the exact character gender, age, costume, setting, and action). Context: {ctx}"},
+                            {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+                        ]
+                    }]
+                }
+                g_req = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={urllib.parse.quote(gkey)}",
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(g_req, timeout=20) as g_resp:
+                    g_data = json.loads(g_resp.read().decode("utf-8"))
+                prompt_text = (
+                    g_data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+            except Exception:
+                prompt_text = ""
+        if prompt_text:
+            try:
+                q = urllib.parse.quote(f"{prompt_text}, movie poster, dramatic lighting, ultra detailed")
+                p_url = f"https://image.pollinations.ai/prompt/{q}?width=512&height=896&nologo=true"
+                headers = {"User-Agent": "Mozilla/5.0"}
+                if pkey:
+                    headers["Authorization"] = f"Bearer {pkey}"
+                p_req = urllib.request.Request(p_url, headers=headers)
+                with urllib.request.urlopen(p_req, timeout=30) as p_resp:
+                    img_bytes = p_resp.read()
+                if len(img_bytes) > 5000:
+                    Path(out_jpg).write_bytes(img_bytes)
+                    return FileResponse(out_jpg, media_type="image/jpeg", background=BackgroundTask(cleanup_dir, workdir))
+            except Exception:
+                pass
+        if os.path.exists(frame_jpg):
+            shutil.copy2(frame_jpg, out_jpg)
+            return FileResponse(out_jpg, media_type="image/jpeg", background=BackgroundTask(cleanup_dir, workdir))
+        raise RuntimeError("Thumbnail ဖန်တီးမရပါ။")
+    except Exception as e:
+        cleanup_dir(workdir)
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/project_stream/{project_id}")
 def project_stream(project_id: str):
