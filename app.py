@@ -30,6 +30,8 @@ app.add_middleware(
 )
 
 VOICE_MAP = {
+    "peno_boy": ("my-MM-ThihaNeural", "+14%", "+6Hz"),
+    "peno_girl": ("my-MM-NilarNeural", "+13%", "+4Hz"),
     "nilar_soft": ("my-MM-NilarNeural", "+8%", "-2Hz"),
     "thiha_soft": ("my-MM-ThihaNeural", "+8%", "-5Hz"),
     "nilar_normal": ("my-MM-NilarNeural", "+15%", "+0Hz"),
@@ -496,6 +498,19 @@ def synth_elevenlabs_sync(text: str, api_key: str, out_mp3: str) -> bool:
     return False
 
 
+def apply_peno_vocal_master(in_mp3: str, out_mp3: str, voice_key: str):
+    if voice_key == "peno_boy":
+        af = "highpass=f=85,equalizer=f=180:t=q:w=1.2:g=2.5,equalizer=f=3200:t=q:w=1.5:g=3.0,acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120"
+    elif voice_key == "peno_girl":
+        af = "highpass=f=100,equalizer=f=240:t=q:w=1.2:g=1.8,equalizer=f=4200:t=q:w=1.4:g=2.8,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120"
+    else:
+        af = "acompressor=threshold=-18dB:ratio=2.0:attack=20:release=120"
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", in_mp3, "-af", af, "-c:a", "libmp3lame", "-b:a", "128k", out_mp3],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+    )
+
+
 async def synth_tts(
     text: str,
     voice_key: str,
@@ -509,8 +524,43 @@ async def synth_tts(
         if ok:
             return
     v_name, rate_str, pitch_str = resolve_voice(voice_key, pitch_mult, speed_mult)
+    raw_mp3 = out_mp3 + "_raw.mp3" if voice_key in ("peno_boy", "peno_girl") else out_mp3
     comm = edge_tts.Communicate(text=text, voice=v_name, rate=rate_str, pitch=pitch_str)
-    await comm.save(out_mp3)
+    await comm.save(raw_mp3)
+    if voice_key in ("peno_boy", "peno_girl"):
+        await asyncio.to_thread(apply_peno_vocal_master, raw_mp3, out_mp3, voice_key)
+        if os.path.exists(raw_mp3):
+            os.remove(raw_mp3)
+
+
+async def synth_tts_parallel(
+    lines: list[str],
+    voice_key: str,
+    out_mp3: str,
+    workdir: str,
+    pitch_mult: float = 1.0,
+    speed_mult: float = 1.0,
+    elevenlabs_key: str = "",
+):
+    clean = [ln.strip() for ln in lines if ln.strip()]
+    if len(clean) <= 1 or elevenlabs_key.strip():
+        await synth_tts(" ".join(clean), voice_key, out_mp3, pitch_mult, speed_mult, elevenlabs_key)
+        return
+    part_paths = [os.path.join(workdir, f"tts_p{i}.mp3") for i in range(len(clean))]
+    await asyncio.gather(*(
+        synth_tts(txt, voice_key, p_path, pitch_mult, speed_mult, "")
+        for txt, p_path in zip(clean, part_paths)
+    ))
+    concat_f = os.path.join(workdir, "tts_concat.txt")
+    with open(concat_f, "w", encoding="utf-8") as cf:
+        for p_path in part_paths:
+            if os.path.exists(p_path) and os.path.getsize(p_path) > 0:
+                cf.write(f"file '{p_path}'\n")
+    await asyncio.to_thread(
+        subprocess.run,
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_f, "-c", "copy", out_mp3],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+    )
 
 
 
@@ -637,13 +687,13 @@ def render_subtitle_png(
     out_png: str,
     width_pt: int = 440,
     font_family: str = "padauk_bold",
-    font_size: int = 22,
+    font_size: int = 16,
     sub_color: str = "#FFFFFF",
-    sub_bg: str = "#000000B8",
+    sub_bg: str = "#00000088",
 ):
     safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     font_name, spacing = FONT_MAP.get(font_family, ("Padauk Bold", 0))
-    font_desc = f"{font_name} {max(12, min(40, font_size))}"
+    font_desc = f"{font_name} {max(10, min(32, font_size))}"
     bg_arg = "#00000000" if sub_bg == "none" else sub_bg
     ls_attr = f' letter_spacing="{spacing * 1024}"' if spacing else ""
     markup = f'<span font_desc="{font_desc}" foreground="{sub_color}"{ls_attr}>{safe_text}</span>'
@@ -653,7 +703,7 @@ def render_subtitle_png(
             "--no-display",
             "--markup",
             f"--background={bg_arg}",
-            "--margin=12",
+            "--margin=5",
             f"--width={width_pt}",
             "--align=center",
             "--output",
@@ -977,7 +1027,7 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
 
         lang_name = LANG_NAMES.get(req.language, "Burmese")
         dur = proj["duration"]
-        seg_count = max(3, min(20, int(dur // 10) + 1))
+        seg_count = 2 if dur <= 45 else 3
 
         JOBS[job_id]["message"] = "⚡ ဗီဒီယိုကို အမြန်ဆုံး စစ်ဆေးနေပါတယ်..."
 
@@ -987,8 +1037,11 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
             else f"accurate {lang_name} subtitle translation matching the dialogue and action"
         )
         prompt = (
-            f"Watch this entire {dur:.1f}s video and write {seg_count} {style_desc} lines in {lang_name}. "
-            "Return JSON with key 'lines': a list of strings (each string 1-2 short sentences)."
+            f"Watch this entire {dur:.1f}s video and write {seg_count} connected {style_desc} lines in {lang_name}. "
+            "The lines MUST connect smoothly in meaning like a real cinema movie subtitle/recap. "
+            "Split sentences ONLY at natural meaning/clause boundaries using proper punctuation ('၊' and '။' in Burmese) "
+            "so no phrase is awkwardly cut in half, and keep each line short (10-15 words) so it stays compact at the bottom of the screen without covering the video. "
+            "Return JSON with key 'lines': a list of strings."
         )
 
         JOBS[job_id]["message"] = f"🤖 {lang_name} ဖြင့် စာသားထုတ်နေပါတယ်..."
@@ -1128,10 +1181,11 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             elif req.lines:
                 JOBS[job_id]["message"] = "🎙️ AI အသံ ဖန်တီးနေပါတယ်..."
                 audio_track = os.path.join(workdir, "tts.mp3")
-                await synth_tts(
-                    " ".join(req.lines),
+                await synth_tts_parallel(
+                    req.lines,
                     req.voice,
                     audio_track,
+                    workdir,
                     req.voice_pitch,
                     req.voice_speed,
                     req.elevenlabs_key,
@@ -1162,7 +1216,7 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             max_sub_px = int(out_w * 0.88)
             width_pt = max(180, int((max_sub_px - 24) * 72 / 96))
             ref_w = 1280.0 if req.aspect_ratio == "16:9" else 720.0
-            scaled_font = max(12, int(round(req.font_size * (out_w / ref_w))))
+            scaled_font = max(10, int(round(req.font_size * 0.72 * (out_w / ref_w))))
 
             async def render_line_png(idx: int, txt: str):
                 p_out = os.path.join(workdir, f"sub_{idx}.png")
@@ -1225,7 +1279,7 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
         if req.blur_mode == "bg_only" and req.aspect_ratio != "original":
             chain = (
                 f"[0:v]{pre_filter},split=2[bg_src][fg_src];"
-                f"[bg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={out_w}:{out_h},boxblur=18:2[bg];"
+                f"[bg_src]scale={out_w//4}:{out_h//4}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={out_w//4}:{out_h//4},boxblur=4:1,scale={out_w}:{out_h}:flags=fast_bilinear[bg];"
                 f"[fg_src]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];"
                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base]"
             )
