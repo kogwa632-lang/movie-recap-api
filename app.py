@@ -467,42 +467,57 @@ def resolve_voice(voice_key: str, pitch_mult: float = 1.0, speed_mult: float = 1
     return v_name, rate_str, pitch_str
 
 
-def synth_elevenlabs_sync(text: str, api_key: str, out_mp3: str) -> bool:
+def get_peno_voice_id(voice_key: str) -> str:
+    if voice_key == "peno_boy":
+        return os.environ.get("PENO_BOY_VOICE_ID", "").strip()
+    if voice_key == "peno_girl":
+        return os.environ.get("PENO_GIRL_VOICE_ID", "").strip()
+    return ""
+
+
+def synth_elevenlabs_sync(text: str, api_key: str, out_mp3: str, voice_id: str = "") -> bool:
     if not api_key.strip():
         return False
-    voice_id = "21m00Tcm4TlvDq8ikWAM"
-    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
-    payload = {
-        "text": text,
-        "model_id": "eleven_multilingual_v2",
-        "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "xi-api-key": api_key.strip(),
-            "Accept": "audio/mpeg",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = resp.read()
-        if len(data) > 500:
-            Path(out_mp3).write_bytes(data)
-            return True
-    except Exception:
-        return False
+    vid = (voice_id or "").strip() or "21m00Tcm4TlvDq8ikWAM"
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{vid}"
+    for model_id in ("eleven_v3", "eleven_multilingual_v2"):
+        payload = {
+            "text": text,
+            "model_id": model_id,
+            "voice_settings": {"stability": 0.45, "similarity_boost": 0.80},
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "xi-api-key": api_key.strip(),
+                "Accept": "audio/mpeg",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read()
+            if len(data) > 500:
+                Path(out_mp3).write_bytes(data)
+                return True
+        except urllib.error.HTTPError as he:
+            if model_id == "eleven_v3" and he.code in (400, 422):
+                continue
+            return False
+        except Exception:
+            return False
     return False
 
 
 def apply_peno_vocal_master(in_mp3: str, out_mp3: str, voice_key: str):
     if voice_key == "peno_boy":
-        af = "highpass=f=85,equalizer=f=180:t=q:w=1.2:g=2.5,equalizer=f=3200:t=q:w=1.5:g=3.0,acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120"
+        # Subtle formant/timbre shift + warm chest EQ so it sounds distinct from plain Thiha
+        af = "asetrate=24000*1.06,aresample=24000,atempo=0.9434,highpass=f=85,equalizer=f=175:t=q:w=1.2:g=2.8,equalizer=f=3200:t=q:w=1.5:g=3.2,acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120"
     elif voice_key == "peno_girl":
-        af = "highpass=f=100,equalizer=f=240:t=q:w=1.2:g=1.8,equalizer=f=4200:t=q:w=1.4:g=2.8,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120"
+        # Bright youthful timbre shift + clarity EQ so it sounds distinct from plain Nilar
+        af = "asetrate=24000*1.05,aresample=24000,atempo=0.9524,highpass=f=105,equalizer=f=250:t=q:w=1.2:g=2.0,equalizer=f=4200:t=q:w=1.4:g=3.0,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120"
     else:
         af = "acompressor=threshold=-18dB:ratio=2.0:attack=20:release=120"
     subprocess.run(
@@ -519,8 +534,10 @@ async def synth_tts(
     speed_mult: float = 1.0,
     elevenlabs_key: str = "",
 ):
-    if elevenlabs_key.strip():
-        ok = await asyncio.to_thread(synth_elevenlabs_sync, text, elevenlabs_key, out_mp3)
+    ekey = get_key(elevenlabs_key, "ELEVENLABS_API_KEY")
+    custom_vid = get_peno_voice_id(voice_key)
+    if ekey and (custom_vid or voice_key not in ("peno_boy", "peno_girl")):
+        ok = await asyncio.to_thread(synth_elevenlabs_sync, text, ekey, out_mp3, custom_vid)
         if ok:
             return
     v_name, rate_str, pitch_str = resolve_voice(voice_key, pitch_mult, speed_mult)
@@ -543,8 +560,9 @@ async def synth_tts_parallel(
     elevenlabs_key: str = "",
 ):
     clean = [ln.strip() for ln in lines if ln.strip()]
-    if len(clean) <= 1 or elevenlabs_key.strip():
-        await synth_tts(" ".join(clean), voice_key, out_mp3, pitch_mult, speed_mult, elevenlabs_key)
+    ekey = get_key(elevenlabs_key, "ELEVENLABS_API_KEY")
+    if len(clean) <= 1 or (ekey and get_peno_voice_id(voice_key)):
+        await synth_tts(" ".join(clean), voice_key, out_mp3, pitch_mult, speed_mult, ekey)
         return
     part_paths = [os.path.join(workdir, f"tts_p{i}.mp3") for i in range(len(clean))]
     await asyncio.gather(*(
