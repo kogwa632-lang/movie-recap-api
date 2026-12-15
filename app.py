@@ -513,6 +513,51 @@ async def synth_tts(
     await comm.save(out_mp3)
 
 
+
+def detect_voice_f0(sample_path: str) -> float:
+    import struct, wave
+    wav_path = sample_path + "_f0.wav"
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", sample_path, "-t", "6", "-ac", "1", "-ar", "8000", "-vn", wav_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        with wave.open(wav_path, "rb") as wf:
+            raw = wf.readframes(wf.getnframes())
+        if len(raw) < 800:
+            return 150.0
+        samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+        sr = 8000
+        frame_len = 400
+        min_lag = sr // 320
+        max_lag = sr // 75
+        pitches = []
+        for start in range(0, len(samples) - frame_len, frame_len):
+            frame = samples[start : start + frame_len]
+            energy = sum(x * x for x in frame) / frame_len
+            if energy < 200000:
+                continue
+            best_lag, best_corr = 0, -1.0
+            for lag in range(min_lag, max_lag + 1):
+                corr = sum(frame[i] * frame[i + lag] for i in range(frame_len - lag))
+                if corr > best_corr:
+                    best_corr = corr
+                    best_lag = lag
+            if best_lag > 0 and best_corr > 0:
+                pitches.append(sr / best_lag)
+        if not pitches:
+            return 150.0
+        pitches.sort()
+        return round(pitches[len(pitches) // 2], 1)
+    except Exception:
+        return 150.0
+    finally:
+        if os.path.exists(wav_path):
+            os.remove(wav_path)
+
+
 def _elevenlabs_clone_and_tts_sync(
     api_key: str,
     sample_path: str | None,
@@ -1050,22 +1095,36 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             if req.use_custom_audio and proj.get("audio") and os.path.exists(proj["audio"]):
                 audio_track = proj["audio"]
             elif req.use_voice_clone and proj.get("voice_sample") and os.path.exists(proj["voice_sample"]):
-                ekey = get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY")
-                if not ekey:
-                    raise RuntimeError("အသံနမူနာ (Voice Clone) သုံးရန် ⚙️ Engine ထဲတွင် ElevenLabs API Key ထည့်ပေးပါ (သို့မဟုတ် 🎤 ကိုယ်ပိုင်အသံ တိုက်ရိုက်သုံးနိုင်ပါသည်)။")
                 if not req.lines:
                     raise RuntimeError("AI စကားပြောခိုင်းရန် စာသား (Lines) အရင်ထုတ်ပါ။")
-                JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံနမူနာဖြင့် AI စကားပြော ဖန်တီးနေပါတယ်..."
+                ekey = get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY")
                 audio_track = os.path.join(workdir, "cloned_tts.mp3")
-                vid = await asyncio.to_thread(
-                    _elevenlabs_clone_and_tts_sync,
-                    ekey,
-                    proj["voice_sample"],
-                    " ".join(req.lines),
-                    audio_track,
-                    proj.get("cloned_voice_id"),
-                )
-                proj["cloned_voice_id"] = vid
+                if ekey:
+                    JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံနမူနာဖြင့် AI စကားပြော ဖန်တီးနေပါတယ်..."
+                    vid = await asyncio.to_thread(
+                        _elevenlabs_clone_and_tts_sync,
+                        ekey,
+                        proj["voice_sample"],
+                        " ".join(req.lines),
+                        audio_track,
+                        proj.get("cloned_voice_id"),
+                    )
+                    proj["cloned_voice_id"] = vid
+                else:
+                    JOBS[job_id]["message"] = "🧬 အသံနမူနာ Pitch ကို တိုင်းတာပြီး Free AI Voice ဖန်တီးနေပါတယ်..."
+                    f0 = await asyncio.to_thread(detect_voice_f0, proj["voice_sample"])
+                    is_male = f0 < 165.0
+                    matched_voice = "my-MM-ThihaNeural" if is_male else "my-MM-NilarNeural"
+                    base_f0 = 120.0 if is_male else 210.0
+                    hz_shift = max(-35, min(35, int(round(f0 - base_f0))))
+                    spd_pct = int(round((req.voice_speed - 1.0) * 100)) if abs(req.voice_speed - 1.0) > 0.01 else 12
+                    comm = edge_tts.Communicate(
+                        text=" ".join(req.lines),
+                        voice=matched_voice,
+                        rate=f"{spd_pct:+d}%",
+                        pitch=f"{hz_shift:+d}Hz",
+                    )
+                    await comm.save(audio_track)
             elif req.lines:
                 JOBS[job_id]["message"] = "🎙️ AI အသံ ဖန်တီးနေပါတယ်..."
                 audio_track = os.path.join(workdir, "tts.mp3")
@@ -1083,11 +1142,27 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             aud_dur = get_duration(audio_track)
             target_dur = min(clip_dur, aud_dur) if aud_dur > 0.5 else clip_dur
 
+        max_h = 480 if req.quality == "480p" else (1080 if req.quality == "1080p" else 720)
+        if req.aspect_ratio == "9:16":
+            out_w, out_h = (480, 854) if req.quality == "480p" else ((1080, 1920) if req.quality == "1080p" else (720, 1280))
+        elif req.aspect_ratio == "16:9":
+            out_w, out_h = (854, 480) if req.quality == "480p" else ((1920, 1080) if req.quality == "1080p" else (1280, 720))
+        elif req.aspect_ratio == "1:1":
+            out_w, out_h = max_h, max_h
+        else:
+            src_w, src_h = await asyncio.to_thread(get_video_dimensions, in_vid)
+            scale_r = min(1.0, max_h / max(src_w, src_h))
+            out_w = max(2, (int(src_w * scale_r) // 2) * 2)
+            out_h = max(2, (int(src_h * scale_r) // 2) * 2)
+
         sub_items = []
         clean_lines = [ln.strip() for ln in (req.lines or []) if ln.strip()]
         if clean_lines:
             JOBS[job_id]["message"] = f"💬 စာတန်းထိုး {len(clean_lines)} ကြောင်း ပြင်ဆင်နေပါတယ်..."
-            width_pt = 680 if req.aspect_ratio == "16:9" else 440
+            max_sub_px = int(out_w * 0.88)
+            width_pt = max(180, int((max_sub_px - 24) * 72 / 96))
+            ref_w = 1280.0 if req.aspect_ratio == "16:9" else 720.0
+            scaled_font = max(12, int(round(req.font_size * (out_w / ref_w))))
 
             async def render_line_png(idx: int, txt: str):
                 p_out = os.path.join(workdir, f"sub_{idx}.png")
@@ -1097,7 +1172,7 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
                     p_out,
                     width_pt,
                     req.font_family,
-                    req.font_size,
+                    scaled_font,
                     req.sub_color,
                     req.sub_bg,
                 )
@@ -1138,19 +1213,6 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             vf_parts.append(f"setpts=PTS/{req.video_speed}")
         if req.fade_io:
             vf_parts.append("fade=t=in:st=0:d=0.45")
-
-        max_h = 480 if req.quality == "480p" else (1080 if req.quality == "1080p" else 720)
-        if req.aspect_ratio == "9:16":
-            out_w, out_h = (480, 854) if req.quality == "480p" else ((1080, 1920) if req.quality == "1080p" else (720, 1280))
-        elif req.aspect_ratio == "16:9":
-            out_w, out_h = (854, 480) if req.quality == "480p" else ((1920, 1080) if req.quality == "1080p" else (1280, 720))
-        elif req.aspect_ratio == "1:1":
-            out_w, out_h = max_h, max_h
-        else:
-            src_w, src_h = await asyncio.to_thread(get_video_dimensions, in_vid)
-            scale_r = min(1.0, max_h / max(src_w, src_h))
-            out_w = max(2, (int(src_w * scale_r) // 2) * 2)
-            out_h = max(2, (int(src_h * scale_r) // 2) * 2)
 
         inputs = []
         if req.trim_start > 0:
