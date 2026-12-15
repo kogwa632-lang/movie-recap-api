@@ -1163,39 +1163,49 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
 
         audio_track = None
         if not req.sub_only:
-            if req.use_custom_audio and proj.get("audio") and os.path.exists(proj["audio"]):
-                audio_track = proj["audio"]
-            elif req.use_voice_clone and proj.get("voice_sample") and os.path.exists(proj["voice_sample"]):
+            if req.use_voice_clone:
+                sample_file = proj.get("voice_sample") or proj.get("audio")
+                if not sample_file or not os.path.exists(sample_file):
+                    raise RuntimeError("အသံနမူနာဖိုင် မတွေ့ပါ — 📁 ကိုယ်ပိုင်ဖိုင် (သို့) 🔴 အသံသွင်း မှတစ်ဆင့် အသံအရင်ထည့်ပါ။")
                 if not req.lines:
                     raise RuntimeError("AI စကားပြောခိုင်းရန် စာသား (Lines) အရင်ထုတ်ပါ။")
                 ekey = get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY")
                 audio_track = os.path.join(workdir, "cloned_tts.mp3")
+                used_eleven = False
                 if ekey:
-                    JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံနမူနာဖြင့် AI စကားပြော ဖန်တီးနေပါတယ်..."
-                    vid = await asyncio.to_thread(
-                        _elevenlabs_clone_and_tts_sync,
-                        ekey,
-                        proj["voice_sample"],
-                        " ".join(req.lines),
-                        audio_track,
-                        proj.get("cloned_voice_id"),
-                    )
-                    proj["cloned_voice_id"] = vid
-                else:
-                    JOBS[job_id]["message"] = "🧬 အသံနမူနာ Pitch ကို တိုင်းတာပြီး Free AI Voice ဖန်တီးနေပါတယ်..."
-                    f0 = await asyncio.to_thread(detect_voice_f0, proj["voice_sample"])
+                    try:
+                        JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံနမူနာဖြင့် AI စကားပြော ဖန်တီးနေပါတယ်..."
+                        vid = await asyncio.to_thread(
+                            _elevenlabs_clone_and_tts_sync,
+                            ekey,
+                            sample_file,
+                            " ".join(req.lines),
+                            audio_track,
+                            proj.get("cloned_voice_id"),
+                        )
+                        proj["cloned_voice_id"] = vid
+                        used_eleven = True
+                    except Exception:
+                        used_eleven = False
+                if not used_eleven:
+                    JOBS[job_id]["message"] = "🧬 အသံနမူနာ Pitch/Timbre ကို တိုင်းတာပြီး AI Voice Clone ဖန်တီးနေပါတယ်..."
+                    f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
                     is_male = f0 < 165.0
                     matched_voice = "my-MM-ThihaNeural" if is_male else "my-MM-NilarNeural"
                     base_f0 = 120.0 if is_male else 210.0
                     hz_shift = max(-35, min(35, int(round(f0 - base_f0))))
                     spd_pct = int(round((req.voice_speed - 1.0) * 100)) if abs(req.voice_speed - 1.0) > 0.01 else 12
+                    raw_clone = os.path.join(workdir, "cloned_raw.mp3")
                     comm = edge_tts.Communicate(
                         text=" ".join(req.lines),
                         voice=matched_voice,
                         rate=f"{spd_pct:+d}%",
                         pitch=f"{hz_shift:+d}Hz",
                     )
-                    await comm.save(audio_track)
+                    await comm.save(raw_clone)
+                    await asyncio.to_thread(apply_peno_vocal_master, raw_clone, audio_track, "peno_boy" if is_male else "peno_girl")
+            elif req.use_custom_audio and proj.get("audio") and os.path.exists(proj["audio"]):
+                audio_track = proj["audio"]
             elif req.lines:
                 JOBS[job_id]["message"] = "🎙️ AI အသံ ဖန်တီးနေပါတယ်..."
                 audio_track = os.path.join(workdir, "tts.mp3")
