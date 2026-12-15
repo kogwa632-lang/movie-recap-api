@@ -159,6 +159,7 @@ class VoicePreviewReq(BaseModel):
     voice_speed: float = 1.0
     text: str = "မင်္ဂလာပါ"
     elevenlabs_key: str = ""
+    gemini_key: str = ""
 
 
 class ExportReq(BaseModel):
