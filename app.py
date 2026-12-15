@@ -50,6 +50,31 @@ VOICE_MAP = {
     "ja_male": ("ja-JP-KeitaNeural", "+0%", "+0Hz"),
     "ko_female": ("ko-KR-SunHiNeural", "+0%", "+0Hz"),
     "ko_male": ("ko-KR-InJoonNeural", "+0%", "+0Hz"),
+    "gem_zawzaw": ("my-MM-ThihaNeural", "+10%", "+0Hz"),
+    "gem_kyawkyaw": ("my-MM-ThihaNeural", "+14%", "-8Hz"),
+    "gem_aungaung": ("my-MM-ThihaNeural", "+18%", "+6Hz"),
+    "gem_thura": ("my-MM-ThihaNeural", "+4%", "-16Hz"),
+    "gem_minmin": ("my-MM-ThihaNeural", "+8%", "+4Hz"),
+    "gem_yeye": ("my-MM-ThihaNeural", "+16%", "-4Hz"),
+    "gem_khinkhin": ("my-MM-NilarNeural", "+10%", "+0Hz"),
+    "gem_hninhnin": ("my-MM-NilarNeural", "+14%", "+6Hz"),
+    "gem_susu": ("my-MM-NilarNeural", "+16%", "+10Hz"),
+    "gem_thida": ("my-MM-NilarNeural", "+6%", "-6Hz"),
+}
+
+GEMINI_TTS_VOICES = {
+    "peno_girl": "Leda",
+    "peno_boy": "Puck",
+    "gem_zawzaw": "Charon",
+    "gem_kyawkyaw": "Fenrir",
+    "gem_aungaung": "Puck",
+    "gem_thura": "Orus",
+    "gem_minmin": "Iapetus",
+    "gem_yeye": "Alnilam",
+    "gem_khinkhin": "Kore",
+    "gem_hninhnin": "Aoede",
+    "gem_susu": "Leda",
+    "gem_thida": "Sulafat",
 }
 
 LANG_NAMES = {
@@ -526,6 +551,77 @@ def apply_peno_vocal_master(in_mp3: str, out_mp3: str, voice_key: str):
     )
 
 
+def synth_gemini_tts_sync(
+    text: str,
+    gemini_voice: str,
+    api_key: str,
+    out_mp3: str,
+    pitch_mult: float = 1.0,
+    speed_mult: float = 1.0,
+) -> bool:
+    if not api_key or not api_key.strip() or not text.strip():
+        return False
+    import base64
+    raw_pcm = out_mp3 + "_gem.pcm"
+    for model_id in ("gemini-2.5-flash-preview-tts", "gemini-2.5-flash-tts"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={api_key.strip()}"
+        payload = {
+            "contents": [{"parts": [{"text": text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": gemini_voice}
+                    }
+                },
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            parts = body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            b64 = ""
+            for pt in parts:
+                idata = pt.get("inlineData") or pt.get("inline_data") or {}
+                if idata.get("data"):
+                    b64 = idata["data"]
+                    break
+            if not b64:
+                continue
+            pcm_bytes = base64.b64decode(b64)
+            if len(pcm_bytes) < 500:
+                continue
+            Path(raw_pcm).write_bytes(pcm_bytes)
+            af_parts = []
+            pm = max(0.75, min(1.35, float(pitch_mult or 1.0)))
+            sm = max(0.75, min(1.50, float(speed_mult or 1.0)))
+            if abs(pm - 1.0) > 0.01:
+                tempo_comp = max(0.5, min(2.0, sm / pm))
+                af_parts.append(f"asetrate=24000*{pm:.4f},aresample=24000,atempo={tempo_comp:.4f}")
+            elif abs(sm - 1.0) > 0.01:
+                af_parts.append(f"atempo={sm:.4f}")
+            cmd = ["ffmpeg", "-y", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", raw_pcm]
+            if af_parts:
+                cmd += ["-af", ",".join(af_parts)]
+            cmd += ["-c:a", "libmp3lame", "-b:a", "128k", out_mp3]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            if os.path.exists(raw_pcm):
+                os.remove(raw_pcm)
+            return os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500
+        except Exception:
+            if os.path.exists(raw_pcm):
+                try: os.remove(raw_pcm)
+                except Exception: pass
+            continue
+    return False
+
+
 async def synth_tts(
     text: str,
     voice_key: str,
@@ -533,11 +629,18 @@ async def synth_tts(
     pitch_mult: float = 1.0,
     speed_mult: float = 1.0,
     elevenlabs_key: str = "",
+    gemini_key: str = "",
 ):
     ekey = get_key(elevenlabs_key, "ELEVENLABS_API_KEY")
     custom_vid = get_peno_voice_id(voice_key)
-    if ekey and (custom_vid or voice_key not in ("peno_boy", "peno_girl")):
+    if ekey and custom_vid:
         ok = await asyncio.to_thread(synth_elevenlabs_sync, text, ekey, out_mp3, custom_vid)
+        if ok:
+            return
+    gkey = get_key(gemini_key, "GEMINI_API_KEY")
+    gem_voice = GEMINI_TTS_VOICES.get(voice_key)
+    if gkey and gem_voice:
+        ok = await asyncio.to_thread(synth_gemini_tts_sync, text, gem_voice, gkey, out_mp3, pitch_mult, speed_mult)
         if ok:
             return
     v_name, rate_str, pitch_str = resolve_voice(voice_key, pitch_mult, speed_mult)
@@ -558,17 +661,25 @@ async def synth_tts_parallel(
     pitch_mult: float = 1.0,
     speed_mult: float = 1.0,
     elevenlabs_key: str = "",
+    gemini_key: str = "",
 ):
     clean = [ln.strip() for ln in lines if ln.strip()]
     ekey = get_key(elevenlabs_key, "ELEVENLABS_API_KEY")
+    gkey = get_key(gemini_key, "GEMINI_API_KEY")
     if len(clean) <= 1 or (ekey and get_peno_voice_id(voice_key)):
-        await synth_tts(" ".join(clean), voice_key, out_mp3, pitch_mult, speed_mult, ekey)
+        await synth_tts(" ".join(clean), voice_key, out_mp3, pitch_mult, speed_mult, ekey, gkey)
         return
-    part_paths = [os.path.join(workdir, f"tts_p{i}.mp3") for i in range(len(clean))]
-    await asyncio.gather(*(
-        synth_tts(txt, voice_key, p_path, pitch_mult, speed_mult, "")
-        for txt, p_path in zip(clean, part_paths)
-    ))
+    # Group into fewer chunks for Gemini TTS to stay fast and avoid free-tier RPM limits
+    chunks = clean
+    if gkey and voice_key in GEMINI_TTS_VOICES and len(clean) > 4:
+        chunk_size = max(2, (len(clean) + 3) // 4)
+        chunks = [" ".join(clean[i:i + chunk_size]) for i in range(0, len(clean), chunk_size)]
+    part_paths = [os.path.join(workdir, f"tts_p{i}.mp3") for i in range(len(chunks))]
+    sem = asyncio.Semaphore(3 if (gkey and voice_key in GEMINI_TTS_VOICES) else 8)
+    async def _run_part(txt, p_path):
+        async with sem:
+            await synth_tts(txt, voice_key, p_path, pitch_mult, speed_mult, "", gkey)
+    await asyncio.gather(*(_run_part(txt, p_path) for txt, p_path in zip(chunks, part_paths)))
     concat_f = os.path.join(workdir, "tts_concat.txt")
     with open(concat_f, "w", encoding="utf-8") as cf:
         for p_path in part_paths:
@@ -1131,6 +1242,7 @@ async def voice_preview(req: VoicePreviewReq):
             req.voice_pitch,
             req.voice_speed,
             get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY"),
+            get_key(req.gemini_key, "GEMINI_API_KEY"),
         )
         return FileResponse(out_mp3, media_type="audio/mpeg", background=BackgroundTask(cleanup_dir, workdir))
     except Exception as e:
