@@ -265,6 +265,7 @@ class ExportReq(BaseModel):
     voice_pitch: float = 1.0
     voice_speed: float = 1.0
     elevenlabs_key: str = ""
+    gemini_key: str = ""
     hf_clone_url: str = ""
     use_custom_audio: bool = False
     use_voice_clone: bool = False
@@ -1299,7 +1300,7 @@ async def project_ai_thumbnail(project_id: str, req: AiThumbReq):
                     }]
                 }
                 g_req = urllib.request.Request(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={urllib.parse.quote(gkey)}",
+                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={urllib.parse.quote(gkey)}",
                     data=json.dumps(body).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
@@ -1658,6 +1659,7 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
                     req.voice_pitch,
                     req.voice_speed,
                     req.elevenlabs_key,
+                    req.gemini_key,
                 )
 
         target_dur = clip_dur
@@ -1921,7 +1923,7 @@ async def run_generate_job(job_id: str, req: GenerateReq):
 
             await asyncio.gather(
                 asyncio.to_thread(fetch_pollinations_image, img_prompt, img_path, img_w, img_h, pkey),
-                synth_tts(narration, req.voice, mp3_path),
+                synth_tts(narration, req.voice, mp3_path, 1.0, 1.0, "", gkey),
                 asyncio.to_thread(render_subtitle_png, narration, sub_path, sub_pt, req.font_family, req.font_size),
             )
             dur = get_duration(mp3_path)
