@@ -537,15 +537,27 @@ def synth_elevenlabs_sync(text: str, api_key: str, out_mp3: str, voice_id: str =
     return False
 
 
+VOICE_TIMBRE_FILTERS = {
+    "peno_boy": "asetrate=24000*1.07,aresample=24000,atempo=0.9346,highpass=f=85,equalizer=f=175:t=q:w=1.2:g=3.0,equalizer=f=3200:t=q:w=1.5:g=3.4,acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120",
+    "peno_girl": "asetrate=24000*1.06,aresample=24000,atempo=0.9434,highpass=f=105,equalizer=f=250:t=q:w=1.2:g=2.0,equalizer=f=4200:t=q:w=1.4:g=3.2,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120",
+    "gem_zawzaw": "asetrate=24000*0.94,aresample=24000,atempo=1.0638,equalizer=f=140:t=q:w=1.1:g=4.0,equalizer=f=2400:t=q:w=1.4:g=2.2,acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120",
+    "gem_kyawkyaw": "asetrate=24000*0.89,aresample=24000,atempo=1.1236,equalizer=f=110:t=q:w=1.0:g=4.5,equalizer=f=1800:t=q:w=1.3:g=2.5,acompressor=threshold=-16dB:ratio=2.8:attack=12:release=100",
+    "gem_aungaung": "asetrate=24000*1.11,aresample=24000,atempo=0.9009,highpass=f=95,equalizer=f=3400:t=q:w=1.5:g=3.8,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120",
+    "gem_thura": "asetrate=24000*0.84,aresample=24000,atempo=1.1905,equalizer=f=95:t=q:w=1.0:g=5.5,equalizer=f=2100:t=q:w=1.4:g=2.0,acompressor=threshold=-16dB:ratio=3.0:attack=10:release=110",
+    "gem_minmin": "asetrate=24000*0.97,aresample=24000,atempo=1.0309,equalizer=f=200:t=q:w=1.2:g=2.5,equalizer=f=3000:t=q:w=1.4:g=-1.5,acompressor=threshold=-20dB:ratio=2.0:attack=20:release=140",
+    "gem_yeye": "asetrate=24000*1.09,aresample=24000,atempo=0.9174,equalizer=f=2800:t=q:w=1.3:g=4.2,acompressor=threshold=-16dB:ratio=2.6:attack=12:release=100",
+    "gem_khinkhin": "asetrate=24000*0.95,aresample=24000,atempo=1.0526,equalizer=f=220:t=q:w=1.2:g=2.5,equalizer=f=3500:t=q:w=1.4:g=2.0,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120",
+    "gem_hninhnin": "asetrate=24000*1.08,aresample=24000,atempo=0.9259,highpass=f=115,equalizer=f=4500:t=q:w=1.5:g=3.5,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120",
+    "gem_susu": "asetrate=24000*1.14,aresample=24000,atempo=0.8772,highpass=f=120,equalizer=f=4800:t=q:w=1.4:g=4.0,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120",
+    "gem_thida": "asetrate=24000*0.91,aresample=24000,atempo=1.0989,equalizer=f=180:t=q:w=1.1:g=3.5,equalizer=f=2800:t=q:w=1.4:g=-1.5,acompressor=threshold=-18dB:ratio=2.2:attack=18:release=130",
+}
+
+
 def apply_peno_vocal_master(in_mp3: str, out_mp3: str, voice_key: str):
-    if voice_key == "peno_boy":
-        # Subtle formant/timbre shift + warm chest EQ so it sounds distinct from plain Thiha
-        af = "asetrate=24000*1.06,aresample=24000,atempo=0.9434,highpass=f=85,equalizer=f=175:t=q:w=1.2:g=2.8,equalizer=f=3200:t=q:w=1.5:g=3.2,acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120"
-    elif voice_key == "peno_girl":
-        # Bright youthful timbre shift + clarity EQ so it sounds distinct from plain Nilar
-        af = "asetrate=24000*1.05,aresample=24000,atempo=0.9524,highpass=f=105,equalizer=f=250:t=q:w=1.2:g=2.0,equalizer=f=4200:t=q:w=1.4:g=3.0,acompressor=threshold=-18dB:ratio=2.2:attack=15:release=120"
-    else:
-        af = "acompressor=threshold=-18dB:ratio=2.0:attack=20:release=120"
+    af = VOICE_TIMBRE_FILTERS.get(
+        voice_key,
+        "acompressor=threshold=-18dB:ratio=2.0:attack=20:release=120",
+    )
     subprocess.run(
         ["ffmpeg", "-y", "-i", in_mp3, "-af", af, "-c:a", "libmp3lame", "-b:a", "128k", out_mp3],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
@@ -645,10 +657,11 @@ async def synth_tts(
         if ok:
             return
     v_name, rate_str, pitch_str = resolve_voice(voice_key, pitch_mult, speed_mult)
-    raw_mp3 = out_mp3 + "_raw.mp3" if voice_key in ("peno_boy", "peno_girl") else out_mp3
+    needs_fx = voice_key in VOICE_TIMBRE_FILTERS
+    raw_mp3 = out_mp3 + "_raw.mp3" if needs_fx else out_mp3
     comm = edge_tts.Communicate(text=text, voice=v_name, rate=rate_str, pitch=pitch_str)
     await comm.save(raw_mp3)
-    if voice_key in ("peno_boy", "peno_girl"):
+    if needs_fx:
         await asyncio.to_thread(apply_peno_vocal_master, raw_mp3, out_mp3, voice_key)
         if os.path.exists(raw_mp3):
             os.remove(raw_mp3)
@@ -1301,6 +1314,8 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
                     except Exception:
                         used_eleven = False
                 if not used_eleven:
+                    if not ekey:
+                        raise RuntimeError("🧬 ကိုယ်ပိုင်အသံဖြင့် AI စကားပြောခိုင်းရန် (Voice Clone) အတွက် ElevenLabs API Key လိုအပ်ပါတယ် — Voices ➔ ကိုယ်ပိုင်ဖိုင်/အသံသွင်း ထဲတွင် ElevenLabs Key ထည့်ပေးပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
                     JOBS[job_id]["message"] = "🧬 အသံနမူနာ Pitch/Timbre ကို တိုင်းတာပြီး AI Voice Clone ဖန်တီးနေပါတယ်..."
                     f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
                     is_male = f0 < 165.0
