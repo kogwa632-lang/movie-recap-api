@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -104,9 +105,22 @@ LANG_NAMES = {
 
 FONT_MAP = {
     "noto_serif_bold": ("Noto Serif Myanmar Bold", 1),
+    "aj27": ("AJ 27", 1),
+    "akkhayar_brush": ("Akkhayar Brush", 1),
+    "myanmar_holiday": ("Myanmar Holiday", 1),
+    "myanmar_waso": ("Myanmar Waso", 1),
+    "myanmar_yinmar": ("Myanmar Yinmar", 1),
+    "myanmar_wazo": ("Myanmar Mobile", 1),
+    "noto_sans_bold": ("Noto Sans Myanmar Bold", 1),
+    "noto_sans_ui_bold": ("Noto Sans Myanmar UI Bold", 1),
+    "phantee_hand": ("PT13_Phantee Hand Written", 1),
+    "sabel": ("Choco cooky", 1),
+    "cherry_unicode": ("Cherry Unicode", 1),
+    "myanmar_black": ("MyanmarBlack", 1),
+    "myanmar_square": ("MyanmarSquare", 1),
+    "yoeyar_one": ("YoeYar-One", 1),
     "tharlon": ("Tharlon, Noto Sans Myanmar", 0),
     "padauk_italic": ("Padauk Bold Italic", 2),
-    "noto_sans_bold": ("Noto Sans Myanmar Heavy", 3),
     "padauk_book_bold": ("Padauk Book Bold", 1),
     "padauk_bold": ("Padauk Bold", 0),
     "padauk": ("Padauk", 0),
@@ -114,6 +128,87 @@ FONT_MAP = {
     "noto_sans": ("Noto Sans Myanmar", 0),
     "noto_serif": ("Noto Serif Myanmar", 0),
 }
+
+LOCAL_FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+USER_FONT_FILES = {
+    "aj27": ("AJ 27 Regular.ttf", "AJ 27"),
+    "akkhayar_brush": ("AkkhayarBrush-Regular.ttf", "Akkhayar Brush"),
+    "myanmar_holiday": ("MyanmarHoliday.ttf", "Myanmar Holiday"),
+    "myanmar_waso": ("MyanmarWaso.ttf", "Myanmar Waso"),
+    "myanmar_yinmar": ("MyanmarYinmar.ttf", "Myanmar Yinmar"),
+    "myanmar_wazo": ("MyanmarWazo.ttf", "Myanmar Mobile"),
+    "noto_sans_bold": ("NotoSansMyanmar-Bold.ttf", "Noto Sans Myanmar Bold"),
+    "noto_sans_ui_bold": ("NotoSansMyanmarUI-Bold.ttf", "Noto Sans Myanmar UI Bold"),
+    "phantee_hand": ("Phantee Hand Written.ttf", "PT13_Phantee Hand Written"),
+    "sabel": ("Sabel.ttf", "Choco cooky"),
+}
+
+CUSTOM_FONT_URLS = {
+    "cherry_unicode": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/CherryUnicode/Cherry_Unicode.ttf",
+    "myanmar_black": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/MyanmarBlack/MyanmarBlack.ttf",
+    "myanmar_square": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/MyanmarSquare/MyanmarSquare.ttf",
+    "yoeyar_one": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/YoeYarOne/YoeYar-One%20Regular.ttf",
+}
+_FONT_CACHE_DIR = Path.home() / ".local" / "share" / "fonts" / "peno_fonts"
+_FONT_LOCK = threading.Lock()
+_CUSTOM_FONT_FAMILIES: dict[str, str] = {}
+_LOCAL_FONTS_SYNCED = False
+
+
+def _sync_local_fonts() -> None:
+    global _LOCAL_FONTS_SYNCED
+    if _LOCAL_FONTS_SYNCED:
+        return
+    with _FONT_LOCK:
+        if _LOCAL_FONTS_SYNCED:
+            return
+        if LOCAL_FONTS_DIR.exists():
+            _FONT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            copied = False
+            for ttf in LOCAL_FONTS_DIR.glob("*.ttf"):
+                dst = _FONT_CACHE_DIR / ttf.name
+                if not dst.exists() or dst.stat().st_size != ttf.stat().st_size:
+                    shutil.copy2(ttf, dst)
+                    copied = True
+            if copied:
+                subprocess.run(["fc-cache", "-f", str(_FONT_CACHE_DIR)], check=False, capture_output=True)
+        _LOCAL_FONTS_SYNCED = True
+
+
+def _ensure_custom_font(font_key: str) -> tuple[Path | None, str | None]:
+    if font_key in USER_FONT_FILES:
+        _sync_local_fonts()
+        fname, default_fam = USER_FONT_FILES[font_key]
+        local_p = LOCAL_FONTS_DIR / fname
+        if local_p.exists():
+            return local_p, default_fam
+    url = CUSTOM_FONT_URLS.get(font_key)
+    if not url:
+        return None, None
+    with _FONT_LOCK:
+        _FONT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        ttf_path = _FONT_CACHE_DIR / f"{font_key}.ttf"
+        if not ttf_path.exists() or ttf_path.stat().st_size < 5000:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    ttf_path.write_bytes(resp.read())
+                subprocess.run(["fc-cache", "-f", str(_FONT_CACHE_DIR)], check=False, capture_output=True)
+            except Exception:
+                return None, None
+        fam = _CUSTOM_FONT_FAMILIES.get(font_key)
+        if not fam and ttf_path.exists():
+            try:
+                res = subprocess.run(
+                    ["fc-scan", "--format", "%{family[0]}", str(ttf_path)],
+                    capture_output=True, text=True, check=False
+                )
+                fam = (res.stdout or "").strip().splitlines()[0].strip() if res.stdout else ""
+                if fam:
+                    _CUSTOM_FONT_FAMILIES[font_key] = fam
+            except Exception:
+                fam = ""
+        return ttf_path, (fam or None)
 
 ASPECT_MAP = {
     "9:16": (512, 896, 720, 1280, 460),
@@ -871,7 +966,11 @@ def render_subtitle_png(
     sub_bg: str = "#00000088",
 ):
     safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    font_name, spacing = FONT_MAP.get(font_family, ("Padauk Bold", 0))
+    font_name, spacing = FONT_MAP.get(font_family, ("Noto Serif Myanmar Bold", 1))
+    if font_family in USER_FONT_FILES or font_family in CUSTOM_FONT_URLS:
+        _, detected_fam = _ensure_custom_font(font_family)
+        if detected_fam:
+            font_name = detected_fam
     font_desc = f"{font_name} {max(10, min(32, font_size))}"
     bg_arg = "#00000000" if sub_bg == "none" else sub_bg
     ls_attr = f' letter_spacing="{spacing * 1024}"' if spacing else ""
@@ -941,6 +1040,20 @@ def serve_web_app():
         headers={"Cache-Control": "no-store"},
     )
 
+
+
+@app.get("/api/fonts/{font_key}.ttf")
+async def get_custom_font(font_key: str):
+    if font_key not in USER_FONT_FILES and font_key not in CUSTOM_FONT_URLS:
+        raise HTTPException(status_code=404, detail="Font not found")
+    ttf_path, _ = await asyncio.to_thread(_ensure_custom_font, font_key)
+    if not ttf_path or not ttf_path.exists():
+        raise HTTPException(status_code=502, detail="Font download failed")
+    return FileResponse(
+        str(ttf_path),
+        media_type="font/ttf",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 @app.get("/")
 def health_check():
@@ -1304,11 +1417,11 @@ def build_blur_regions(req: ExportReq) -> list[tuple[float, float, float, float]
     if req.blur_eraser == "none":
         return []
     if req.blur_eraser == "auto_sub":
-        return [(0.50, 0.84, 0.84, 0.16)]
+        return [(0.50, 0.82, 0.92, 0.20)]
     if req.blur_eraser == "auto_logo_tr":
-        return [(0.86, 0.10, 0.24, 0.14)]
+        return [(0.86, 0.10, 0.26, 0.14), (0.14, 0.10, 0.26, 0.14)]
     if req.blur_eraser == "auto_both":
-        return [(0.50, 0.84, 0.84, 0.16), (0.86, 0.10, 0.24, 0.14)]
+        return [(0.50, 0.82, 0.92, 0.20), (0.86, 0.10, 0.26, 0.14), (0.14, 0.10, 0.26, 0.14)]
     if req.blur_eraser == "manual":
         return [(req.blur_x, req.blur_y, max(0.08, req.blur_w), max(0.05, req.blur_h))]
     return []
@@ -1509,7 +1622,7 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             ry = max(0, min(out_h - rh, int(out_h * by - rh / 2)))
             chain += (
                 f";{last_v}split=2[bmain_{bi}][bsrc_{bi}];"
-                f"[bsrc_{bi}]crop={rw}:{rh}:{rx}:{ry},boxblur=12:2[bpatch_{bi}];"
+                f"[bsrc_{bi}]crop={rw}:{rh}:{rx}:{ry},boxblur=20:3[bpatch_{bi}];"
                 f"[bmain_{bi}][bpatch_{bi}]overlay={rx}:{ry}[blured_{bi}]"
             )
             last_v = f"[blured_{bi}]"
