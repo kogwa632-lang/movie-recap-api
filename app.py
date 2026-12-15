@@ -994,11 +994,11 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         JOBS[job_id]["message"] = f"🤖 {lang_name} ဖြင့် စာသားထုတ်နေပါတယ်..."
         gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
         okey = get_key(req.openai_key, "OPENAI_API_KEY")
-        if req.ai_provider == "openai" and okey:
+        if (req.ai_provider == "openai" and okey) or (not gkey and okey):
             raw = await asyncio.to_thread(call_openai_compat, okey, prompt)
         else:
             if not gkey:
-                raise RuntimeError("Gemini API Key ထည့်ပေးပါ။")
+                raise RuntimeError("Server တွင် AI API Key မရှိသေးပါ (Render Environment Variables ထဲတွင် GEMINI_API_KEY ထည့်ပေးပါ)။")
             kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 8)
             if kf_parts:
                 g_parts = kf_parts + [{"text": prompt}]
@@ -1374,11 +1374,11 @@ async def run_generate_job(job_id: str, req: GenerateReq):
         gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
         okey = get_key(req.openai_key, "OPENAI_API_KEY")
         pkey = get_key(req.pollinations_key, "POLLINATIONS_API_KEY")
-        if req.ai_provider == "openai" and okey:
+        if (req.ai_provider == "openai" and okey) or (not gkey and okey):
             raw = await asyncio.to_thread(call_openai_compat, okey, prompt)
         else:
             if not gkey:
-                raise RuntimeError("Gemini API Key ထည့်ပေးပါ။")
+                raise RuntimeError("Server တွင် AI API Key မရှိသေးပါ (Render Environment Variables ထဲတွင် GEMINI_API_KEY ထည့်ပေးပါ)။")
             raw = await asyncio.to_thread(call_gemini, gkey, [{"text": prompt}], True)
         scenes = parse_json_text(raw).get("scenes", [])[: req.scene_count]
         if not scenes:
