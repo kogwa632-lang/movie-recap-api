@@ -103,16 +103,16 @@ LANG_NAMES = {
 }
 
 FONT_MAP = {
+    "noto_serif_bold": ("Noto Serif Myanmar Bold", 1),
+    "tharlon": ("Tharlon, Noto Sans Myanmar", 0),
+    "padauk_italic": ("Padauk Bold Italic", 2),
+    "noto_sans_bold": ("Noto Sans Myanmar Heavy", 3),
+    "padauk_book_bold": ("Padauk Book Bold", 1),
     "padauk_bold": ("Padauk Bold", 0),
     "padauk": ("Padauk", 0),
     "padauk_book": ("Padauk Book", 1),
-    "padauk_book_bold": ("Padauk Book Bold", 1),
     "noto_sans": ("Noto Sans Myanmar", 0),
-    "noto_sans_bold": ("Noto Sans Myanmar Bold", 2),
     "noto_serif": ("Noto Serif Myanmar", 0),
-    "noto_serif_bold": ("Noto Serif Myanmar Bold", 1),
-    "tharlon": ("Tharlon, Noto Sans Myanmar", 0),
-    "padauk_italic": ("Padauk Bold Italic", 1),
 }
 
 ASPECT_MAP = {
@@ -167,6 +167,7 @@ class ExportReq(BaseModel):
     voice_pitch: float = 1.0
     voice_speed: float = 1.0
     elevenlabs_key: str = ""
+    hf_clone_url: str = ""
     use_custom_audio: bool = False
     use_voice_clone: bool = False
     sub_only: bool = False
@@ -751,6 +752,41 @@ def detect_voice_f0(sample_path: str) -> float:
             os.remove(wav_path)
 
 
+def _hf_openvoice_clone_sync(
+    hf_url: str,
+    sample_path: str,
+    text: str,
+    out_mp3: str,
+    base_voice: str = "my-MM-NilarNeural",
+) -> bool:
+    base = hf_url.strip().rstrip("/")
+    if not base:
+        return False
+    boundary = f"----PenoHF{uuid.uuid4().hex}"
+    sample_bytes = Path(sample_path).read_bytes()
+    fname = Path(sample_path).name or "sample.wav"
+    parts = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\n{text}\r\n'.encode("utf-8"),
+        f'--{boundary}\r\nContent-Disposition: form-data; name="base_voice"\r\n\r\n{base_voice}\r\n'.encode("utf-8"),
+        f'--{boundary}\r\nContent-Disposition: form-data; name="sample"; filename="{fname}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode("utf-8")
+        + sample_bytes
+        + b"\r\n",
+        f"--{boundary}--\r\n".encode("utf-8"),
+    ]
+    req = urllib.request.Request(
+        f"{base}/clone",
+        data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        data = resp.read()
+    if len(data) > 500:
+        Path(out_mp3).write_bytes(data)
+        return True
+    return False
+
+
 def _elevenlabs_clone_and_tts_sync(
     api_key: str,
     sample_path: str | None,
@@ -1296,9 +1332,25 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
                 if not req.lines:
                     raise RuntimeError("AI စကားပြောခိုင်းရန် စာသား (Lines) အရင်ထုတ်ပါ။")
                 ekey = get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY")
+                hf_url = get_key(req.hf_clone_url, "HF_VOICE_CLONE_URL")
                 audio_track = os.path.join(workdir, "cloned_tts.mp3")
-                used_eleven = False
-                if ekey:
+                used_clone = False
+                if hf_url:
+                    try:
+                        JOBS[job_id]["message"] = "🧬 OpenVoice V2 (Free AI) ဖြင့် ကိုယ်ပိုင်အသံ Clone ဖန်တီးနေပါတယ်..."
+                        f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
+                        base_v = "my-MM-ThihaNeural" if f0 < 165.0 else "my-MM-NilarNeural"
+                        used_clone = await asyncio.to_thread(
+                            _hf_openvoice_clone_sync,
+                            hf_url,
+                            sample_file,
+                            " ".join(req.lines),
+                            audio_track,
+                            base_v,
+                        )
+                    except Exception:
+                        used_clone = False
+                if not used_clone and ekey:
                     try:
                         JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံနမူနာဖြင့် AI စကားပြော ဖန်တီးနေပါတယ်..."
                         vid = await asyncio.to_thread(
@@ -1310,12 +1362,12 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
                             proj.get("cloned_voice_id"),
                         )
                         proj["cloned_voice_id"] = vid
-                        used_eleven = True
+                        used_clone = True
                     except Exception:
-                        used_eleven = False
-                if not used_eleven:
-                    if not ekey:
-                        raise RuntimeError("🧬 ကိုယ်ပိုင်အသံဖြင့် AI စကားပြောခိုင်းရန် (Voice Clone) အတွက် ElevenLabs API Key လိုအပ်ပါတယ် — Voices ➔ ကိုယ်ပိုင်ဖိုင်/အသံသွင်း ထဲတွင် ElevenLabs Key ထည့်ပေးပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
+                        used_clone = False
+                if not used_clone:
+                    if not ekey and not hf_url:
+                        raise RuntimeError("🧬 Voice Clone အတွက် Free Hugging Face Space URL (hf_space) သို့မဟုတ် ElevenLabs API Key ထည့်ပေးပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
                     JOBS[job_id]["message"] = "🧬 အသံနမူနာ Pitch/Timbre ကို တိုင်းတာပြီး AI Voice Clone ဖန်တီးနေပါတယ်..."
                     f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
                     is_male = f0 < 165.0
