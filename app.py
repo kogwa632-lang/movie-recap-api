@@ -119,6 +119,14 @@ FONT_MAP = {
     "myanmar_black": ("MyanmarBlack", 1),
     "myanmar_square": ("MyanmarSquare", 1),
     "yoeyar_one": ("YoeYar-One", 1),
+    "pyidaungsu": ("Pyidaungsu", 0),
+    "akkhayar_space": ("Akkhayar Space", 1),
+    "burmese_handwriting": ("Burmese Handwriting", 1),
+    "sm10_mingalar": ("SM10_Mingalar", 1),
+    "myanmar_headone": ("MyanmarHeadOne", 1),
+    "sm08_antivirus": ("SM08_AntiVirus", 1),
+    "ot_chiangmai": ("OTFree01_ChiangMai", 1),
+    "myanmar_square_light": ("MyanmarSquareLight", 1),
     "tharlon": ("Tharlon, Noto Sans Myanmar", 0),
     "padauk_italic": ("Padauk Bold Italic", 2),
     "padauk_book_bold": ("Padauk Book Bold", 1),
@@ -127,6 +135,7 @@ FONT_MAP = {
     "padauk_book": ("Padauk Book", 1),
     "noto_sans": ("Noto Sans Myanmar", 0),
     "noto_serif": ("Noto Serif Myanmar", 0),
+    "sans_default": ("Noto Sans Bold", 0),
 }
 
 LOCAL_FONTS_DIR = Path(__file__).resolve().parent / "fonts"
@@ -148,6 +157,16 @@ CUSTOM_FONT_URLS = {
     "myanmar_black": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/MyanmarBlack/MyanmarBlack.ttf",
     "myanmar_square": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/MyanmarSquare/MyanmarSquare.ttf",
     "yoeyar_one": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/YoeYarOne/YoeYar-One%20Regular.ttf",
+    "akkhayar_space": "https://huggingface.co/amkyawdev/zero-onnx-myanmar/resolve/main/Akkhayar-Space-Regular.ttf",
+    "akkhayar_brush": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/AkkhayarBrush-Regular.ttf",
+    "myanmar_waso": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/MyanmarWaso.ttf",
+    "myanmar_holiday": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/Unicode/MyanmarHoliday.ttf",
+    "burmese_handwriting": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/Unicode/2023/Burmese-Handwriting.ttf",
+    "sm10_mingalar": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/SM10_Mingalar-Regular.ttf",
+    "myanmar_headone": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/MyanmarHeadOne.ttf",
+    "sm08_antivirus": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/SM08_AntiVirus-Regular.ttf",
+    "ot_chiangmai": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/OTFree01_ChiangMai-Regular.ttf",
+    "myanmar_square_light": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/Unicode/MyanmarSquareLight.ttf",
 }
 _FONT_CACHE_DIR = Path.home() / ".local" / "share" / "fonts" / "peno_fonts"
 _FONT_LOCK = threading.Lock()
@@ -211,9 +230,9 @@ def _ensure_custom_font(font_key: str) -> tuple[Path | None, str | None]:
         return ttf_path, (fam or None)
 
 ASPECT_MAP = {
-    "9:16": (512, 896, 720, 1280, 460),
-    "16:9": (896, 512, 1280, 720, 750),
-    "1:1": (640, 640, 720, 720, 460),
+    "9:16": (768, 1344, 1080, 1920, 560),
+    "16:9": (1344, 768, 1920, 1080, 880),
+    "1:1": (1024, 1024, 1080, 1080, 560),
 }
 
 UPLOADS = {}
@@ -316,10 +335,14 @@ class GenerateReq(BaseModel):
     language: str = "my"
     aspect_ratio: str = "9:16"
     scene_count: int = 8
-    font_family: str = "padauk_bold"
-    font_size: int = 22
+    font_family: str = "noto_serif_bold"
+    font_size: int = 24
+    show_subtitles: bool = True
+    sub_color: str = "#FFFFFF"
+    sub_bg: str = "#00000099"
     watermark: str = ""
     logo_b64: str = ""
+    manual_script: str = ""
 
 
 def cleanup_dir(path: str):
@@ -1018,20 +1041,28 @@ def render_watermark_png(text: str, out_png: str):
 
 
 def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key: str = ""):
-    encoded = urllib.parse.quote(prompt)
+    sharp_prompt = f"{prompt}, ultra sharp, 4k uhd, crisp focus, high detail, cinematic lighting, no blur"
+    encoded = urllib.parse.quote(sharp_prompt)
+    seed = abs(hash(prompt)) % 999999 + 1
     if api_key.strip():
         url = (
             f"https://gen.pollinations.ai/image/{encoded}"
-            f"?model=black-forest-labs/flux.1-schnell&width={w}&height={h}&nologo=true"
+            f"?model=black-forest-labs/flux.1-schnell&width={w}&height={h}&seed={seed}&enhance=true&nologo=true"
         )
         headers = {"Authorization": f"Bearer {api_key.strip()}", "User-Agent": "PenoAIStudio/1.0"}
     else:
-        url = f"https://image.pollinations.ai/prompt/{encoded}?width={w}&height={h}&nologo=true"
+        url = (
+            f"https://image.pollinations.ai/prompt/{encoded}"
+            f"?model=flux&width={w}&height={h}&seed={seed}&enhance=true&nologo=true"
+        )
         headers = {"User-Agent": "PenoAIStudio/1.0"}
 
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=90) as resp:
-        Path(out_img).write_bytes(resp.read())
+        data = resp.read()
+        if not data or len(data) < 1024:
+            raise RuntimeError("AI image download failed or empty")
+        Path(out_img).write_bytes(data)
 
 
 @app.get("/app", response_class=HTMLResponse)
@@ -1156,25 +1187,50 @@ def fallback_scrape_video(url: str, out_vid: str) -> bool:
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
         "Accept-Language": "en-US,en;q=0.9",
     }
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        html = resp.read().decode("utf-8", errors="ignore")
-    patterns = [
-        r'<meta[^>]+property=["\']og:video["\'][^>]+content=["\']([^"\']+)["\']',
-        r'"masterUrl"\s*:\s*"([^"]+)"',
-        r'"url"\s*:\s*"(https?:[^"]+\.mp4[^"]*)"',
-        r'(https?://[^"\'\\s]+\.mp4[^"\'\\s]*)',
-    ]
-    for pat in patterns:
-        m = re.search(pat, html)
-        if m:
-            vurl = m.group(1).replace("\\u002F", "/").replace("\\/", "/")
-            vreq = urllib.request.Request(vurl, headers=headers)
-            with urllib.request.urlopen(vreq, timeout=60) as vresp:
-                data = vresp.read()
-            if len(data) > 50_000:
-                Path(out_vid).write_bytes(data)
-                return True
+    # 1. Try Cobalt public API fallback (bypasses Render IP 429 on YouTube/TikTok/FB/IG)
+    try:
+        cb_req = urllib.request.Request(
+            "https://api.cobalt.tools/",
+            data=json.dumps({"url": url, "videoQuality": "720"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": headers["User-Agent"]},
+            method="POST",
+        )
+        with urllib.request.urlopen(cb_req, timeout=20) as cb_resp:
+            cb_data = json.loads(cb_resp.read().decode("utf-8", errors="ignore"))
+            dl_url = cb_data.get("url") or ""
+            if dl_url.startswith("http"):
+                vreq = urllib.request.Request(dl_url, headers=headers)
+                with urllib.request.urlopen(vreq, timeout=60) as vresp:
+                    data = vresp.read()
+                if len(data) > 50_000:
+                    Path(out_vid).write_bytes(data)
+                    return True
+    except Exception:
+        pass
+
+    # 2. Try HTML og:video / mp4 scrape safely
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        patterns = [
+            r'<meta[^>]+property=["\']og:video["\'][^>]+content=["\']([^"\']+)["\']',
+            r'"masterUrl"\s*:\s*"([^"]+)"',
+            r'"url"\s*:\s*"(https?:[^"]+\.mp4[^"]*)"',
+            r'(https?://[^"\'\s]+\.mp4[^"\'\s]*)',
+        ]
+        for pat in patterns:
+            m = re.search(pat, html)
+            if m:
+                vurl = m.group(1).replace("\\u002F", "/").replace("\\/", "/")
+                vreq = urllib.request.Request(vurl, headers=headers)
+                with urllib.request.urlopen(vreq, timeout=60) as vresp:
+                    data = vresp.read()
+                if len(data) > 50_000:
+                    Path(out_vid).write_bytes(data)
+                    return True
+    except Exception:
+        pass
     return False
 
 
@@ -1192,6 +1248,9 @@ async def project_import_url(req: ImportUrlReq):
         cmd = [
             "yt-dlp",
             "--no-check-certificates",
+            "--no-playlist",
+            "--geo-bypass",
+            "--extractor-args", "youtube:player_client=tv_embedded,ios,android,mweb",
             "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
             "-f", "best[ext=mp4]/mp4/best",
             "--max-filesize", "300M",
@@ -1206,7 +1265,9 @@ async def project_import_url(req: ImportUrlReq):
             ok = await asyncio.to_thread(fallback_scrape_video, url, out_vid)
             if not ok:
                 err_tail = (res.stderr or res.stdout or "").strip()[-180:]
-                raise RuntimeError(f"ဒီ Link ကို တိုက်ရိုက်ဒေါင်းမရပါ (Login လိုအပ်တာ ဖြစ်နိုင်ပါတယ် — ဖုန်းထဲ Save ပြီး 📁 ဖိုင်ရွေးထည့်ပါ)။ {err_tail}")
+                if "429" in err_tail or "Too Many Requests" in err_tail or "Sign in" in err_tail:
+                    raise RuntimeError("YouTube မှ Cloud Server IP ကို ခေတ္တကန့်သတ်ထားပါတယ် (429) — ဗီဒီယိုကို ဖုန်းထဲ Save ပြီး 📁 ဖိုင်ရွေးထည့်ပေးပါ။")
+                raise RuntimeError(f"ဒီ Link ကို တိုက်ရိုက်ဒေါင်းမရပါ (ဖုန်းထဲ Save ပြီး 📁 ဖိုင်ရွေးထည့်ပါ)။ {err_tail}")
         dur = get_duration(out_vid)
         PROJECTS[pid] = {
             "workdir": workdir,
@@ -1900,13 +1961,25 @@ async def run_generate_job(job_id: str, req: GenerateReq):
         gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
         okey = get_key(req.openai_key, "OPENAI_API_KEY")
         pkey = get_key(req.pollinations_key, "POLLINATIONS_API_KEY")
-        if (req.ai_provider == "openai" and okey) or (not gkey and okey):
-            raw = await asyncio.to_thread(call_openai_compat, okey, prompt)
+        scenes = []
+        if (req.manual_script or "").strip():
+            ms = req.manual_script.strip()
+            try:
+                parsed = parse_json_text(ms)
+                scenes = parsed.get("scenes", []) if isinstance(parsed, dict) else []
+            except Exception:
+                scenes = []
+            if not scenes:
+                lines_m = [ln.strip(" -•0123456789.)") for ln in ms.splitlines() if ln.strip()]
+                scenes = [{"narration": ln, "image_prompt": f"cinematic high quality illustration of {req.prompt}, scene {i+1}"} for i, ln in enumerate(lines_m[: req.scene_count])]
         else:
-            if not gkey:
-                raise RuntimeError("Server တွင် AI API Key မရှိသေးပါ (Render Environment Variables ထဲတွင် GEMINI_API_KEY ထည့်ပေးပါ)။")
-            raw = await asyncio.to_thread(call_gemini, gkey, [{"text": prompt}], True)
-        scenes = parse_json_text(raw).get("scenes", [])[: req.scene_count]
+            if (req.ai_provider == "openai" and okey) or (not gkey and okey):
+                raw = await asyncio.to_thread(call_openai_compat, okey, prompt)
+            else:
+                if not gkey:
+                    raise RuntimeError("Server တွင် AI Key မရှိသေးပါ — 'ကိုယ့်ဘာသာ (Manual)' ကိုဖွင့်ပြီး ChatGPT / Gemini မှ စာသားကူးထည့်သုံးနိုင်ပါတယ်။")
+                raw = await asyncio.to_thread(call_gemini, gkey, [{"text": prompt}], True)
+            scenes = parse_json_text(raw).get("scenes", [])[: req.scene_count]
         if not scenes:
             raise RuntimeError("Script ထုတ်မရပါ။")
 
@@ -1922,44 +1995,62 @@ async def run_generate_job(job_id: str, req: GenerateReq):
             sub_path = os.path.join(workdir, f"sub_{idx}.png")
             clip_path = os.path.join(workdir, f"clip_{idx}.mp4")
 
-            await asyncio.gather(
+            tasks = [
                 asyncio.to_thread(fetch_pollinations_image, img_prompt, img_path, img_w, img_h, pkey),
                 synth_tts(narration, req.voice, mp3_path, 1.0, 1.0, "", gkey),
-                asyncio.to_thread(render_subtitle_png, narration, sub_path, sub_pt, req.font_family, req.font_size),
-            )
+            ]
+            if req.show_subtitles:
+                tasks.append(
+                    asyncio.to_thread(
+                        render_subtitle_png,
+                        narration,
+                        sub_path,
+                        sub_pt,
+                        req.font_family if req.language == "my" else "sans_default",
+                        req.font_size,
+                        req.sub_color,
+                        req.sub_bg,
+                    )
+                )
+            await asyncio.gather(*tasks)
             dur = get_duration(mp3_path)
+            if req.show_subtitles:
+                ff_inputs = ["-loop", "1", "-i", img_path, "-i", sub_path, "-i", mp3_path]
+                ff_filter = (
+                    f"[0:v]scale={vid_w}:{vid_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop={vid_w}:{vid_h},unsharp=5:5:0.75:5:5:0.0,setsar=1[bg];"
+                    "[bg][1:v]overlay=(W-w)/2:H-h-80[outv]"
+                )
+                a_map = "2:a"
+            else:
+                ff_inputs = ["-loop", "1", "-i", img_path, "-i", mp3_path]
+                ff_filter = (
+                    f"[0:v]scale={vid_w}:{vid_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop={vid_w}:{vid_h},unsharp=5:5:0.75:5:5:0.0,setsar=1[outv]"
+                )
+                a_map = "1:a"
             await asyncio.to_thread(
                 subprocess.run,
                 [
                     "ffmpeg",
                     "-y",
-                    "-loop",
-                    "1",
-                    "-i",
-                    img_path,
-                    "-i",
-                    sub_path,
-                    "-i",
-                    mp3_path,
+                    *ff_inputs,
                     "-filter_complex",
-                    f"[0:v]scale={vid_w}:{vid_h}:force_original_aspect_ratio=increase,crop={vid_w}:{vid_h},setsar=1[bg];"
-                    "[bg][1:v]overlay=(W-w)/2:H-h-40[outv]",
+                    ff_filter,
                     "-map",
                     "[outv]",
                     "-map",
-                    "2:a",
+                    a_map,
                     "-t",
                     f"{dur:.2f}",
                     "-r",
-                    "12",
+                    "24",
                     "-c:v",
                     "libx264",
                     "-preset",
-                    "ultrafast",
-                    "-tune",
-                    "zerolatency",
+                    "veryfast",
                     "-crf",
-                    "29",
+                    "21",
                     "-threads",
                     "0",
                     "-pix_fmt",
@@ -2011,7 +2102,7 @@ async def run_generate_job(job_id: str, req: GenerateReq):
                 ov_last = "[awmv]"
             subprocess.run(
                 ["ffmpeg", "-y", *ov_inputs, "-filter_complex", ov_chain, "-map", ov_last, "-map", "0:a?",
-                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-c:a", "copy", "-movflags", "+faststart", final_mp4],
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "copy", "-movflags", "+faststart", final_mp4],
                 check=True,
             )
         else:
