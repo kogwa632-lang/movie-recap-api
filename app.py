@@ -1619,6 +1619,28 @@ async def voice_preview(req: VoicePreviewReq):
                     clone_err = str(ee)
                     used_clone = False
             if not used_clone:
+                # Fallback gracefully to pitch-matched Myanmar TTS instead of crashing with 500
+                try:
+                    f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
+                    fb_voice = "thiha_normal" if f0 < 165.0 else "nilar_normal"
+                except Exception:
+                    fb_voice = "nilar_normal"
+                await synth_tts(
+                    text=req.text or "မင်္ဂလာပါ",
+                    voice_key=fb_voice,
+                    out_mp3=out_mp3,
+                    pitch_mult=req.voice_pitch,
+                    speed_mult=req.voice_speed,
+                    elevenlabs_key=req.elevenlabs_key,
+                    gemini_key=req.gemini_key,
+                )
+                return FileResponse(
+                    out_mp3,
+                    media_type="audio/mpeg",
+                    filename="preview.mp3",
+                    background=BackgroundTask(shutil.rmtree, workdir, True),
+                )
+            if False:
                 raise RuntimeError(
                     "🧬 Voice Clone Server မချိတ်ဆက်နိုင်ပါ — Colab ကို ပြန်ဖွင့်ပြီး URL အသစ်ထည့်ပါ"
                     + (f" ({clone_err[:90]})" if clone_err else "")
