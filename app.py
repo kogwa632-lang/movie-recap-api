@@ -759,6 +759,45 @@ def synth_gemini_tts_sync(
     return False
 
 
+
+MY_TTS_PRONUNCIATION_MAP = [
+    ("သီတင်း", "သတင်း"),
+    ("သေနတ်", "သနတ်"),
+    ("စာရင်း", "စရင်း"),
+    ("အဓိပ္ပာယ်", "အဓိပ်ပါယ်"),
+    ("ပုဂ္ဂိုလ်", "ပုဂ္ဂို"),
+    ("ပြဿနာ", "ပြတ်သနာ"),
+    ("အန္တရာယ်", "အန်တရာယ်"),
+    ("တိရစ္ဆာန်", "တရိတ်ဆန်"),
+    ("တနင်္ဂနွေ", "တနင်းဂနွေ"),
+    ("တနင်္လာ", "တနင်းလာ"),
+    ("အင်္ဂါ", "အင်ဂါ"),
+    ("ဗုဒ္ဓဟူး", "ဗုတ်ဒဟူး"),
+    ("ကြာသပတေး", "ကြာသာပတေး"),
+    ("ပဋိပက္ခ", "ပတိပက်ခ"),
+    ("သန္နိဋ္ဌာန်", "သန်နိတ်ထန်"),
+    ("၎င်း", "လည်းကောင်း"),
+    ("၍", "ရွေ့"),
+    ("၌", "နိုက်"),
+    ("၏", "အိ"),
+]
+
+
+def normalize_myanmar_for_tts(text: str) -> str:
+    """Convert common written-form Myanmar words to natural spoken pronunciation
+    ONLY for TTS synthesis, leaving on-screen subtitle spelling untouched."""
+    if not text or not any("\u1000" <= ch <= "\u109F" for ch in text):
+        return text
+    out = text
+    for written, spoken in MY_TTS_PRONUNCIATION_MAP:
+        if written in out:
+            out = out.replace(written, spoken)
+    # Soften stray sentence-final literary verb endings for spoken flow
+    out = out.replace("ဖြစ်သည်။", "ဖြစ်တယ်။")
+    out = out.replace("ဟုတ်ပါသည်။", "ဟုတ်ပါတယ်။")
+    return out
+
+
 async def synth_tts(
     text: str,
     voice_key: str,
@@ -768,6 +807,7 @@ async def synth_tts(
     elevenlabs_key: str = "",
     gemini_key: str = "",
 ):
+    text = normalize_myanmar_for_tts(text)
     ekey = get_key(elevenlabs_key, "ELEVENLABS_API_KEY")
     custom_vid = get_peno_voice_id(voice_key)
     if ekey and custom_vid:
