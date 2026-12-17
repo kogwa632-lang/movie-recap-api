@@ -1157,7 +1157,7 @@ async def recap_upload_chunk(upload_id: str, request: Request):
     up = UPLOADS.get(upload_id)
     if not up:
         raise HTTPException(status_code=404, detail="Upload ID မတွေ့ပါ။")
-    with open(up["path"], "ab") as f:
+    with open(up["path"], "ab", buffering=1024 * 1024) as f:
         async for chunk in request.stream():
             f.write(chunk)
     return {"ok": True}
@@ -1646,8 +1646,25 @@ async def voice_preview(req: VoicePreviewReq):
                     + (f" ({clone_err[:90]})" if clone_err else "")
                 )
         else:
+            preview_text = (req.text or "").strip()
+            vk = (req.voice or "").lower()
+            sample_by_prefix = {
+                "en_": "Hello! Today I am going to tell you an exciting movie story.",
+                "th_": "สวัสดีครับ วันนี้จะมาเล่าเรื่องหนังสนุกๆ ให้ฟังกันครับ",
+                "zh_": "大家好，今天我来给大家讲一个非常精彩的电影故事。",
+                "ja_": "こんにちは。今日はとても面白い映画のストーリーを紹介します。",
+                "ko_": "안녕하세요! 오늘 정말 재미있는 영화 이야기를 들려드릴게요.",
+            }
+            for pref, samp in sample_by_prefix.items():
+                if vk.startswith(pref):
+                    # If text is empty or contains Myanmar script, use native sample so edge-tts returns audio
+                    if not preview_text or any("\u1000" <= ch <= "\u109F" for ch in preview_text):
+                        preview_text = samp
+                    break
+            if not preview_text:
+                preview_text = "မင်္ဂလာပါ"
             await synth_tts(
-                req.text or "မင်္ဂလာပါ",
+                preview_text,
                 req.voice,
                 out_mp3,
                 req.voice_pitch,
