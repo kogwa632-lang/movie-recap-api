@@ -1558,15 +1558,29 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         JOBS[job_id]["message"] = "⚡ ဗီဒီယိုကို အမြန်ဆုံး စစ်ဆေးနေပါတယ်..."
 
         my_rule = MY_SPOKEN_RULE if req.language == "my" else ""
-        style_desc = (
-            f"natural, catchy, conversational spoken {lang_name} movie recap narration (like a hit Myanmar movie recap creator)"
-            if req.mode == "recap"
-            else f"natural conversational spoken {lang_name} subtitle translation that captures real meaning and emotion (never stiff literal translation)"
-        )
+        if req.mode == "dub":
+            style_desc = (
+                f"natural first-person character dialogue dubbing in spoken {lang_name} "
+                "(speak AS the characters themselves talking directly to each other with real emotion—do NOT narrate in third person)"
+            )
+            mode_rule = (
+                "MODE: CHARACTER DUBBING (1st/2nd person spoken dialogue). "
+                "In Burmese, use natural pronouns fitting the relationship and scene (e.g. ငါ/မင်း, ကျွန်တော်/ခင်ဗျား, ရှင်/နင်, ဆရာ/တပည့်). "
+                "Write what the characters actually SAY to each other, NOT a narrator describing what they do. "
+            )
+        else:
+            style_desc = (
+                f"natural, catchy, third-person storytelling {lang_name} movie recap narration "
+                "(like a hit Myanmar movie recap creator explaining the story to viewers)"
+            )
+            mode_rule = (
+                "MODE: NARRATION / RECAP (3rd-person storyteller). "
+                "Tell the story smoothly as a narrator describing the plot, characters, and suspense to the audience. "
+            )
         prompt = (
             f"Watch this entire {dur:.1f}s video and write {seg_count} connected {style_desc} lines in {lang_name}. "
+            f"{mode_rule}"
             f"{my_rule}"
-            "The lines MUST connect smoothly in meaning like a real cinema movie recap. "
             "Split sentences ONLY at natural meaning/clause boundaries using proper punctuation ('၊' and '။' in Burmese) "
             "so no phrase is awkwardly cut in half, and keep each line short (10-16 words) so it stays compact at the bottom of the screen without covering the video. "
             "Return JSON with key 'lines': a list of strings."
