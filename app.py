@@ -1457,6 +1457,16 @@ async def project_upload_logo(project_id: str, file: UploadFile = File(...)):
     return {"ok": True}
 
 
+
+MY_SPOKEN_RULE = (
+    "CRITICAL BURMESE STYLE RULE: Write ONLY in natural, conversational SPOKEN Burmese (မြန်မာ စကားပြောစစ်စစ်) "
+    "like a real Myanmar movie recap narrator on TikTok/YouTube/Facebook talking naturally to viewers. "
+    "Use natural spoken endings and connectors (e.g., တယ်, ပါတယ်, လိုက်တယ်, သွားတယ်, နေတယ်, တဲ့, ပေါ့, လေ, ဒါနဲ့, အဲ့ဒါနဲ့, ဆိုတော့, တကယ်ကို). "
+    "STRICTLY FORBID stiff literary/bookish/written Burmese words (NEVER use သည်, ၏, ၌, ၎င်း, သောကြောင့်, ဖြစ်သည်, ဖြစ်ပေသည်, ပြုလုပ်သည်, မည်, ၍, သော်လည်း). "
+    "Sound lively, emotional, and natural—never like a stiff textbook or word-for-word machine translation. "
+)
+
+
 @app.post("/project_transcript/{project_id}")
 async def project_transcript(project_id: str, req: TranscriptReq):
     proj = PROJECTS.get(project_id)
@@ -1483,9 +1493,11 @@ async def project_transcript(project_id: str, req: TranscriptReq):
             {"text": "Describe what happens across these chronological video frames with timestamps."}
         ]
     transcript = await asyncio.to_thread(call_gemini, gkey, g_parts, False)
+    my_rule = MY_SPOKEN_RULE if req.language == "my" else ""
     manual_prompt = (
-        f"Write a natural engaging {lang_name} movie recap / subtitle script (separated by new lines, 1-2 sentences per line) "
-        f"based on this video transcript:\n\n{transcript}"
+        f"Write a natural engaging {lang_name} movie recap / subtitle script (separated by new lines, 1-2 sentences per line). "
+        f"{my_rule}"
+        f"Base it on this video transcript:\n\n{transcript}"
     )
     return {"manual_prompt": manual_prompt}
 
@@ -1505,16 +1517,18 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
 
         JOBS[job_id]["message"] = "⚡ ဗီဒီယိုကို အမြန်ဆုံး စစ်ဆေးနေပါတယ်..."
 
+        my_rule = MY_SPOKEN_RULE if req.language == "my" else ""
         style_desc = (
-            f"natural engaging {lang_name} movie recap narration"
+            f"natural, catchy, conversational spoken {lang_name} movie recap narration (like a hit Myanmar movie recap creator)"
             if req.mode == "recap"
-            else f"accurate {lang_name} subtitle translation matching the dialogue and action"
+            else f"natural conversational spoken {lang_name} subtitle translation that captures real meaning and emotion (never stiff literal translation)"
         )
         prompt = (
             f"Watch this entire {dur:.1f}s video and write {seg_count} connected {style_desc} lines in {lang_name}. "
-            "The lines MUST connect smoothly in meaning like a real cinema movie subtitle/recap. "
+            f"{my_rule}"
+            "The lines MUST connect smoothly in meaning like a real cinema movie recap. "
             "Split sentences ONLY at natural meaning/clause boundaries using proper punctuation ('၊' and '။' in Burmese) "
-            "so no phrase is awkwardly cut in half, and keep each line short (10-15 words) so it stays compact at the bottom of the screen without covering the video. "
+            "so no phrase is awkwardly cut in half, and keep each line short (10-16 words) so it stays compact at the bottom of the screen without covering the video. "
             "Return JSON with key 'lines': a list of strings."
         )
 
@@ -1990,8 +2004,10 @@ async def run_generate_job(job_id: str, req: GenerateReq):
     try:
         lang_name = LANG_NAMES.get(req.language, "Burmese")
         img_w, img_h, vid_w, vid_h, sub_pt = ASPECT_MAP.get(req.aspect_ratio, ASPECT_MAP["9:16"])
+        my_rule_gen = MY_SPOKEN_RULE if req.language == "my" else ""
         prompt = (
             f"Create a {req.scene_count}-scene video script in {lang_name} for: '{req.prompt}'. "
+            f"{my_rule_gen}"
             f"Return JSON with key 'scenes', a list of {req.scene_count} objects, each having "
             f"'narration' (1-2 engaging sentences in {lang_name}) and "
             "'image_prompt' (detailed cinematic English image prompt, no text)."
