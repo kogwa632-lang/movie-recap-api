@@ -28,6 +28,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Peno-Clone-Mode"],
 )
 
 VOICE_MAP = {
@@ -1564,6 +1565,59 @@ async def project_ai_thumbnail(project_id: str, req: AiThumbReq):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class BuildAudioReq(BaseModel):
+    lines: list[str] = []
+    voice: str = "thiha_normal"
+    voice_pitch: float = 1.0
+    voice_speed: float = 1.0
+    use_voice_clone: bool = False
+    hf_clone_url: str = ""
+    elevenlabs_key: str = ""
+    gemini_key: str = ""
+
+@app.post("/project_build_audio/{project_id}")
+async def project_build_audio(project_id: str, req: BuildAudioReq):
+    proj = PROJECTS.get(project_id)
+    if not proj:
+        wd = tempfile.mkdtemp(prefix="peno_p_")
+        proj = {"id": project_id, "workdir": wd, "lines": req.lines or []}
+        PROJECTS[project_id] = proj
+    lines = [ln.strip() for ln in (req.lines or proj.get("lines") or []) if ln and ln.strip()]
+    if not lines:
+        raise HTTPException(status_code=400, detail="စာသား (Lines) မရှိသေးပါ — Script အရင်ထုတ်ပါ။")
+    wd = proj["workdir"]
+    os.makedirs(wd, exist_ok=True)
+    out_mp3 = os.path.join(wd, "built_voiceover.mp3")
+    used_clone = False
+    if req.use_voice_clone:
+        sample_file = proj.get("voice_sample") or proj.get("audio")
+        hf_url = get_key(req.hf_clone_url, "HF_VOICE_CLONE_URL")
+        ekey = get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY")
+        if sample_file and os.path.exists(sample_file) and hf_url:
+            try:
+                f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
+                base_v = "my-MM-ThihaNeural" if f0 < 165.0 else "my-MM-NilarNeural"
+                used_clone = await asyncio.to_thread(_hf_openvoice_clone_sync, hf_url, sample_file, " ".join(lines), out_mp3, base_v)
+            except Exception:
+                used_clone = False
+        if not used_clone and sample_file and os.path.exists(sample_file) and ekey:
+            try:
+                await asyncio.to_thread(_elevenlabs_clone_and_tts_sync, ekey, sample_file, " ".join(lines), out_mp3, proj.get("cloned_voice_id"))
+                used_clone = True
+            except Exception:
+                used_clone = False
+        if not used_clone and sample_file and os.path.exists(sample_file):
+            fb_voice, matched_pitch = await asyncio.to_thread(_calc_voice_match_params, sample_file)
+            final_pitch = max(0.75, min(1.30, round(matched_pitch * (req.voice_pitch or 1.0), 2)))
+            await synth_tts_parallel(lines, fb_voice, out_mp3, wd, final_pitch, req.voice_speed, req.elevenlabs_key, req.gemini_key)
+            used_clone = True
+    if not used_clone:
+        await synth_tts_parallel(lines, req.voice, out_mp3, wd, req.voice_pitch, req.voice_speed, req.elevenlabs_key, req.gemini_key)
+    proj["audio"] = out_mp3
+    proj["lines"] = lines
+    return {"status": "ok", "project_id": project_id, "lines": len(lines)}
+
+
 @app.get("/project_audio_aac/{project_id}")
 def project_audio_aac(project_id: str):
     proj = PROJECTS.get(project_id)
@@ -1916,7 +1970,10 @@ async def voice_preview(req: VoicePreviewReq):
                 get_key(req.elevenlabs_key, "ELEVENLABS_API_KEY"),
                 get_key(req.gemini_key, "GEMINI_API_KEY"),
             )
-        return FileResponse(out_mp3, media_type="audio/mpeg", background=BackgroundTask(cleanup_dir, workdir))
+        _hdrs = {}
+        if req.use_voice_clone:
+            _hdrs["X-Peno-Clone-Mode"] = "hf_openvoice" if hf_url else "elevenlabs"
+        return FileResponse(out_mp3, media_type="audio/mpeg", headers=_hdrs, background=BackgroundTask(cleanup_dir, workdir))
     except Exception as e:
         cleanup_dir(workdir)
         raise HTTPException(status_code=500, detail=str(e))
