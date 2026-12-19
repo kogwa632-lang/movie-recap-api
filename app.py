@@ -484,6 +484,31 @@ def call_openai_compat(api_key: str, prompt: str) -> str:
         raise RuntimeError(f"AI API Error ({e.code}): {err_body[:300]}")
 
 
+
+def is_audio_only_project(proj: dict) -> bool:
+    title = str(proj.get("title", "")).lower()
+    path = str(proj.get("video", "")).lower()
+    if title.endswith((".m4a", ".mp3", ".aac", ".wav", ".ogg", ".opus")) or path.endswith((".m4a", ".mp3", ".aac", ".wav", ".ogg", ".opus")):
+        return True
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", proj["video"]],
+            text=True,
+            timeout=10,
+        ).strip()
+        return out == ""
+    except Exception:
+        return False
+
+
+def get_audio_mime(proj: dict) -> str:
+    t = (str(proj.get("title", "")) + " " + str(proj.get("video", ""))).lower()
+    if ".mp3" in t: return "audio/mpeg"
+    if ".wav" in t: return "audio/wav"
+    if ".ogg" in t or ".opus" in t: return "audio/ogg"
+    return "audio/mp4"
+
+
 def upload_to_gemini_files(gemini_key: str, file_path: str, mime_type: str = "video/mp4") -> str:
     key_q = urllib.parse.quote(gemini_key.strip())
     file_size = os.path.getsize(file_path)
@@ -1534,6 +1559,21 @@ async def project_transcript(project_id: str, req: TranscriptReq):
     if not gkey:
         raise HTTPException(status_code=400, detail="Gemini Key ထည့်ပေးပါ။")
     lang_name = LANG_NAMES.get(req.language, "Burmese")
+    if is_audio_only_project(proj):
+        amime = get_audio_mime(proj)
+        file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, proj["video"], amime)
+        g_parts = [
+            {"fileData": {"mimeType": amime, "fileUri": file_uri}},
+            {"text": "Transcribe all spoken dialogue and describe the story and mood of this audio chronologically with timestamps."},
+        ]
+        transcript = await asyncio.to_thread(call_gemini, gkey, g_parts, False)
+        my_rule = MY_SPOKEN_RULE if req.language == "my" else ""
+        manual_prompt = (
+            f"Write a natural engaging {lang_name} movie recap / subtitle script (separated by new lines, 1-2 sentences per line). "
+            f"{my_rule}"
+            f"Base it on this transcript:\n\n{transcript}"
+        )
+        return {"manual_prompt": manual_prompt}
     proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
     if not os.path.exists(proxy):
         await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
@@ -1612,15 +1652,21 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
         else:
             if not gkey:
                 raise RuntimeError("Server တွင် AI API Key မရှိသေးပါ (Render Environment Variables ထဲတွင် GEMINI_API_KEY ထည့်ပေးပါ)။")
-            kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 8)
-            if kf_parts:
-                g_parts = kf_parts + [{"text": prompt}]
+            if is_audio_only_project(proj):
+                amime = get_audio_mime(proj)
+                audio_prompt = prompt.replace("Watch this entire", "Listen carefully to this entire").replace("video and write", "audio track and write")
+                file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, proj["video"], amime)
+                g_parts = [{"fileData": {"mimeType": amime, "fileUri": file_uri}}, {"text": audio_prompt}]
             else:
-                proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
-                if not os.path.exists(proxy):
-                    await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
-                file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, proxy, "video/mp4")
-                g_parts = [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}]
+                kf_parts = await asyncio.to_thread(extract_keyframe_parts, proj["video"], proj["workdir"], 8)
+                if kf_parts:
+                    g_parts = kf_parts + [{"text": prompt}]
+                else:
+                    proxy = os.path.join(proj["workdir"], "gemini_proxy.mp4")
+                    if not os.path.exists(proxy):
+                        await asyncio.to_thread(make_gemini_proxy, proj["video"], proxy)
+                    file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, proxy, "video/mp4")
+                    g_parts = [{"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}, {"text": prompt}]
             raw = await asyncio.to_thread(call_gemini, gkey, g_parts, True)
         data = parse_json_text(raw)
         lines = []
