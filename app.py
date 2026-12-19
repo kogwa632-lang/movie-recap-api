@@ -428,27 +428,43 @@ def call_gemini(gemini_key: str, parts: list, json_mode: bool = True) -> str:
     body_bytes = json.dumps(payload).encode("utf-8")
     key_q = urllib.parse.quote(gemini_key.strip())
     last_err = None
-    for model_name in GEMINI_MODELS:
+    fallback_models = list(GEMINI_MODELS)
+    for extra_m in ("gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-1.5-flash"):
+        if extra_m not in fallback_models:
+            fallback_models.append(extra_m)
+    for model_name in fallback_models:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model_name}:generateContent?key={key_q}"
         )
-        req = urllib.request.Request(
-            url,
-            data=body_bytes,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="ignore")
-            last_err = f"Gemini API Error ({e.code}): {err_body[:300]}"
-            if e.code == 404:
-                continue
-            raise RuntimeError(last_err)
+        for attempt in range(2):
+            req = urllib.request.Request(
+                url,
+                data=body_bytes,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8", errors="ignore")
+                last_err = f"Gemini API Error ({e.code}) [{model_name}]: {err_body[:240]}"
+                if e.code in (429, 500, 502, 503, 504):
+                    if attempt == 0:
+                        time.sleep(1.5)
+                        continue
+                    break  # try next model
+                if e.code == 404:
+                    break  # try next model
+                raise RuntimeError(last_err)
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                last_err = f"Gemini Network/Timeout [{model_name}]: {e}"
+                if attempt == 0:
+                    time.sleep(1.2)
+                    continue
+                break
     raise RuntimeError(last_err or "Gemini API Error: no available model.")
 
 
