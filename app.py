@@ -1199,13 +1199,22 @@ async def recap_upload_chunk(upload_id: str, request: Request, offset: int | Non
         raise HTTPException(status_code=404, detail="Upload ID မတွေ့ပါ။")
     path = up["path"]
     if offset is not None and offset >= 0:
-        mode = "r+b" if os.path.exists(path) else "wb"
-        with open(path, mode, buffering=1024 * 1024) as f:
-            f.seek(offset)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            pos = offset
             async for chunk in request.stream():
-                f.write(chunk)
-            written_end = f.tell()
-        return {"ok": True, "end": written_end}
+                if not chunk:
+                    continue
+                if hasattr(os, "pwrite"):
+                    written = os.pwrite(fd, chunk, pos)
+                    pos += written
+                else:
+                    os.lseek(fd, pos, os.SEEK_SET)
+                    written = os.write(fd, chunk)
+                    pos += written
+            return {"ok": True, "end": pos}
+        finally:
+            os.close(fd)
     with open(path, "ab", buffering=1024 * 1024) as f:
         async for chunk in request.stream():
             f.write(chunk)
