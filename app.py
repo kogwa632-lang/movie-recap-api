@@ -424,7 +424,7 @@ GEMINI_MODELS = [
 def call_gemini(gemini_key: str, parts: list, json_mode: bool = True) -> str:
     payload = {"contents": [{"parts": parts}]}
     if json_mode:
-        payload["generationConfig"] = {"responseMimeType": "application/json"}
+        payload["generationConfig"] = {"responseMimeType": "application/json", "maxOutputTokens": 8192}
     body_bytes = json.dumps(payload).encode("utf-8")
     key_q = urllib.parse.quote(gemini_key.strip())
     last_err = None
@@ -1500,6 +1500,33 @@ async def project_ai_thumbnail(project_id: str, req: AiThumbReq):
         cleanup_dir(workdir)
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@app.get("/project_audio_aac/{project_id}")
+def project_audio_aac(project_id: str):
+    proj = PROJECTS.get(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
+    aud = proj.get("audio")
+    if not aud or not os.path.exists(aud):
+        raise HTTPException(status_code=404, detail="အသံဖိုင် (Voiceover) မထုတ်ရသေးပါ။")
+    out_m4a = os.path.join(proj["workdir"], "voice_mux.m4a")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", aud,
+                "-vn", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+                "-movflags", "+faststart",
+                out_m4a,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AAC convert error: {e}")
+    return FileResponse(out_m4a, media_type="audio/mp4", filename="peno_voice.m4a")
+
+
 @app.get("/project_stream/{project_id}")
 def project_stream(project_id: str):
     proj = PROJECTS.get(project_id)
@@ -1558,11 +1585,19 @@ async def project_upload_logo(project_id: str, file: UploadFile = File(...)):
 
 
 MY_SPOKEN_RULE = (
-    "CRITICAL BURMESE STYLE RULE: Write ONLY in natural, conversational SPOKEN Burmese (မြန်မာ စကားပြောစစ်စစ်) "
-    "like a real Myanmar movie recap narrator on TikTok/YouTube/Facebook talking naturally to viewers. "
-    "Use natural spoken endings and connectors (e.g., တယ်, ပါတယ်, လိုက်တယ်, သွားတယ်, နေတယ်, တဲ့, ပေါ့, လေ, ဒါနဲ့, အဲ့ဒါနဲ့, ဆိုတော့, တကယ်ကို). "
-    "STRICTLY FORBID stiff literary/bookish/written Burmese words (NEVER use သည်, ၏, ၌, ၎င်း, သောကြောင့်, ဖြစ်သည်, ဖြစ်ပေသည်, ပြုလုပ်သည်, မည်, ၍, သော်လည်း). "
-    "Sound lively, emotional, and natural—never like a stiff textbook or word-for-word machine translation. "
+    "CRITICAL BURMESE LANGUAGE RULES: "
+    "1) Write 100% natural, everyday SPOKEN Burmese (စကားပြောဟန်) like a popular Myanmar movie recap YouTuber / cinema dubbing actor — "
+    "NEVER use stiff literary/formal endings (သည်၊ ၏၊ ၌၊ ၎င်း၊ သောကြောင့်၊ ဖြစ်သည်၊ မည်၊ ၍၊ ဟု၊ လေသည်။). "
+    "Use natural spoken endings (တယ်၊ တာ၊ နေတာ၊ လိုက်တယ်၊ ဖြစ်နေတယ်၊ သွားပြီ၊ လို့၊ မလား၊ ပါဦး၊ နော်၊ ပဲ). "
+    "2) NO ROBOTIC SYLLABLE SPACING: Keep Burmese words and their attached particles/postpositions TOGETHER with NO spaces between them. "
+    "BAD: 'ဒီမနက် လည်း အဲ့ ဒီ ရဲစခန်း က လူ တွေ ဟာ လေ'. "
+    "GOOD: 'ဒီမနက်လည်း အဲ့ဒီရဲစခန်းက လူတွေ...'. "
+    "Only put spaces between complete meaningful phrases, so TTS reads smoothly without awkward pauses. "
+    "3) CONSISTENT PRONOUNS (CRITICAL for Dubbing): NEVER mix male/rough pronouns with female/polite pronouns in the same line! "
+    "BAD: 'ဟေ့ကောင် ဇာန်ထွန်း၊ ရှင် သတိထားပါဦး'. "
+    "GOOD (casual male): 'ဟေ့ကောင်၊ မင်း သတိထားဦးနော်'. "
+    "GOOD (female to male): 'ကိုထွန်း၊ ရှင် သတိထားပါဦးနော်'. "
+    "4) Keep lines natural, concise, emotional, and punchy — avoid awkward literal word-for-word translation from Chinese/English. "
 )
 
 
@@ -1627,7 +1662,7 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
 
         lang_name = LANG_NAMES.get(req.language, "Burmese")
         dur = proj["duration"]
-        seg_count = 2 if dur <= 45 else 3
+        seg_count = max(3, min(80, int(round(dur / 9.0))))
 
         JOBS[job_id]["message"] = "⚡ ဗီဒီယိုကို အမြန်ဆုံး စစ်ဆေးနေပါတယ်..."
 
@@ -1657,7 +1692,7 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
             f"{my_rule}"
             "Split sentences ONLY at natural meaning/clause boundaries using proper punctuation ('၊' and '။' in Burmese) "
             "so no phrase is awkwardly cut in half, and keep each line short (10-16 words) so it stays compact at the bottom of the screen without covering the video. "
-            "Return JSON with key 'lines': a list of strings."
+            "Cover the ENTIRE audio/video chronologically from 0:00 all the way to the very end (do NOT stop after the first scene!). ""Every single line MUST be unique and advance the story or dialogue — NEVER repeat or duplicate any line. ""Return JSON with key 'lines': a list of strings."
         )
 
         JOBS[job_id]["message"] = f"🤖 {lang_name} ဖြင့် စာသားထုတ်နေပါတယ်..."
@@ -1691,7 +1726,7 @@ async def run_analyze_job(job_id: str, proj: dict, req: AnalyzeReq):
                 t = item.get("text", "").strip()
             else:
                 t = str(item).strip()
-            if t:
+            if t and t not in lines:
                 lines.append(t)
         if not lines:
             raise RuntimeError("စာသား ထုတ်မရပါ။")
