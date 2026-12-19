@@ -108,7 +108,6 @@ FONT_MAP = {
     "aj27": ("AJ 27", 1),
     "akkhayar_brush": ("Akkhayar Brush", 1),
     "myanmar_holiday": ("Myanmar Holiday", 1),
-    "myanmar_waso": ("Myanmar Waso", 1),
     "myanmar_yinmar": ("Myanmar Yinmar", 1),
     "myanmar_wazo": ("Myanmar Mobile", 1),
     "noto_sans_bold": ("Noto Sans Myanmar Bold", 1),
@@ -126,7 +125,6 @@ FONT_MAP = {
     "myanmar_headone": ("MyanmarHeadOne", 1),
     "sm08_antivirus": ("SM08_AntiVirus", 1),
     "ot_chiangmai": ("OTFree01_ChiangMai", 1),
-    "myanmar_square_light": ("MyanmarSquareLight", 1),
     "tharlon": ("Tharlon, Noto Sans Myanmar", 0),
     "padauk_italic": ("Padauk Bold Italic", 2),
     "padauk_book_bold": ("Padauk Book Bold", 1),
@@ -143,7 +141,6 @@ USER_FONT_FILES = {
     "aj27": ("AJ 27 Regular.ttf", "AJ 27"),
     "akkhayar_brush": ("AkkhayarBrush-Regular.ttf", "Akkhayar Brush"),
     "myanmar_holiday": ("MyanmarHoliday.ttf", "Myanmar Holiday"),
-    "myanmar_waso": ("MyanmarWaso.ttf", "Myanmar Waso"),
     "myanmar_yinmar": ("MyanmarYinmar.ttf", "Myanmar Yinmar"),
     "myanmar_wazo": ("MyanmarWazo.ttf", "Myanmar Mobile"),
     "noto_sans_bold": ("NotoSansMyanmar-Bold.ttf", "Noto Sans Myanmar Bold"),
@@ -153,20 +150,24 @@ USER_FONT_FILES = {
 }
 
 CUSTOM_FONT_URLS = {
+    "myanmar_tagu": "https://cdn.jsdelivr.net/gh/kokoye2007/fonts-myanmar@master/MyanmarTagu.ttf",
+    "myanmar_waso": "https://cdn.jsdelivr.net/gh/kokoye2007/fonts-myanmar@master/MyanmarWaso.ttf",
+    "myanmar_sabae": "https://cdn.jsdelivr.net/gh/kokoye2007/fonts-myanmar@master/MyanmarSabae.ttf",
+    "myanmar_square_light": "https://cdn.jsdelivr.net/gh/kokoye2007/fonts-myanmar@master/MyanmarSquareLight.ttf",
+    "myanmar_yinmar": "https://cdn.jsdelivr.net/gh/kokoye2007/fonts-myanmar@master/MyanmarYinmar.ttf",
+    "myanmar_khyay": "https://cdn.jsdelivr.net/gh/kokoye2007/fonts-myanmar@master/MyanmarKhyay.ttf",
     "cherry_unicode": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/CherryUnicode/Cherry_Unicode.ttf",
     "myanmar_black": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/MyanmarBlack/MyanmarBlack.ttf",
     "myanmar_square": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/MyanmarSquare/MyanmarSquare.ttf",
     "yoeyar_one": "https://raw.githubusercontent.com/AungMyoKyaw/Myanmar-Unicode-Fonts/master/YoeYarOne/YoeYar-One%20Regular.ttf",
     "akkhayar_space": "https://huggingface.co/amkyawdev/zero-onnx-myanmar/resolve/main/Akkhayar-Space-Regular.ttf",
     "akkhayar_brush": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/AkkhayarBrush-Regular.ttf",
-    "myanmar_waso": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/MyanmarWaso.ttf",
     "myanmar_holiday": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/Unicode/MyanmarHoliday.ttf",
     "burmese_handwriting": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/Unicode/2023/Burmese-Handwriting.ttf",
     "sm10_mingalar": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/SM10_Mingalar-Regular.ttf",
     "myanmar_headone": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/MyanmarHeadOne.ttf",
     "sm08_antivirus": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/SM08_AntiVirus-Regular.ttf",
     "ot_chiangmai": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/2024/OTFree01_ChiangMai-Regular.ttf",
-    "myanmar_square_light": "https://cdn.jsdelivr.net/gh/zFont/main@main/Fonts/Language/Myanmar/Unicode/MyanmarSquareLight.ttf",
 }
 _FONT_CACHE_DIR = Path.home() / ".local" / "share" / "fonts" / "peno_fonts"
 _FONT_LOCK = threading.Lock()
@@ -414,10 +415,10 @@ def parse_json_text(raw: str):
 
 
 GEMINI_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
     "gemini-2.5-flash",
+    "gemini-3.5-flash",
     "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
 ]
 
 
@@ -839,6 +840,31 @@ def normalize_myanmar_for_tts(text: str) -> str:
     return out
 
 
+_TTS_CACHE_DIR = Path("/tmp/peno_tts_cache")
+
+def _tts_cache_path(text: str, voice_key: str, pitch_mult: float, speed_mult: float) -> Path:
+    import hashlib
+    _TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    key = f"{voice_key}|{pitch_mult:.2f}|{speed_mult:.2f}|{text}"
+    h = hashlib.sha1(key.encode("utf-8")).hexdigest()
+    return _TTS_CACHE_DIR / f"{h}.mp3"
+
+def _calc_voice_match_params(sample_path: str) -> tuple[str, float]:
+    """Match uploaded voice sample pitch (F0 Hz) to nearest Myanmar neural voice without external paid servers."""
+    try:
+        f0 = float(detect_voice_f0(sample_path))
+    except Exception:
+        f0 = 155.0
+    if f0 < 165.0:
+        base_voice = "thiha_normal"
+        ref_base = 122.0
+    else:
+        base_voice = "nilar_normal"
+        ref_base = 212.0
+    ratio = f0 / ref_base if ref_base > 0 else 1.0
+    pitch_mult = max(0.78, min(1.28, round(ratio, 2)))
+    return base_voice, pitch_mult
+
 async def synth_tts(
     text: str,
     voice_key: str,
@@ -849,8 +875,16 @@ async def synth_tts(
     gemini_key: str = "",
 ):
     text = normalize_myanmar_for_tts(text)
+    if not text.strip():
+        return
     ekey = get_key(elevenlabs_key, "ELEVENLABS_API_KEY")
     custom_vid = get_peno_voice_id(voice_key)
+    cache_p = None
+    if not (ekey and custom_vid):
+        cache_p = _tts_cache_path(text, voice_key, pitch_mult, speed_mult)
+        if cache_p.exists() and cache_p.stat().st_size > 256:
+            shutil.copy2(str(cache_p), out_mp3)
+            return
     if ekey and custom_vid:
         ok = await asyncio.to_thread(synth_elevenlabs_sync, text, ekey, out_mp3, custom_vid)
         if ok:
@@ -860,16 +894,33 @@ async def synth_tts(
     if gkey and gem_voice:
         ok = await asyncio.to_thread(synth_gemini_tts_sync, text, gem_voice, gkey, out_mp3, pitch_mult, speed_mult)
         if ok:
+            if cache_p is not None and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 256:
+                try: shutil.copy2(out_mp3, str(cache_p))
+                except Exception: pass
             return
     v_name, rate_str, pitch_str = resolve_voice(voice_key, pitch_mult, speed_mult)
     needs_fx = voice_key in VOICE_TIMBRE_FILTERS
     raw_mp3 = out_mp3 + "_raw.mp3" if needs_fx else out_mp3
-    comm = edge_tts.Communicate(text=text, voice=v_name, rate=rate_str, pitch=pitch_str)
-    await comm.save(raw_mp3)
+    last_err = None
+    for attempt in range(2):
+        try:
+            comm = edge_tts.Communicate(text=text, voice=v_name, rate=rate_str, pitch=pitch_str)
+            await asyncio.wait_for(comm.save(raw_mp3), timeout=25)
+            if os.path.exists(raw_mp3) and os.path.getsize(raw_mp3) > 200:
+                last_err = None
+                break
+        except Exception as e:
+            last_err = e
+            await asyncio.sleep(0.6)
+    if last_err is not None and (not os.path.exists(raw_mp3) or os.path.getsize(raw_mp3) <= 200):
+        raise last_err
     if needs_fx:
         await asyncio.to_thread(apply_peno_vocal_master, raw_mp3, out_mp3, voice_key)
         if os.path.exists(raw_mp3):
             os.remove(raw_mp3)
+    if cache_p is not None and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 256:
+        try: shutil.copy2(out_mp3, str(cache_p))
+        except Exception: pass
 
 
 async def synth_tts_parallel(
@@ -888,13 +939,25 @@ async def synth_tts_parallel(
     if len(clean) <= 1 or (ekey and get_peno_voice_id(voice_key)):
         await synth_tts(" ".join(clean), voice_key, out_mp3, pitch_mult, speed_mult, ekey, gkey)
         return
-    # Group into fewer chunks for Gemini TTS to stay fast and avoid free-tier RPM limits
-    chunks = clean
+    # Batch lines into fast chunks to slash WebSocket/API roundtrips
+    chunks = []
     if gkey and voice_key in GEMINI_TTS_VOICES and len(clean) > 4:
         chunk_size = max(2, (len(clean) + 3) // 4)
         chunks = [" ".join(clean[i:i + chunk_size]) for i in range(0, len(clean), chunk_size)]
+    elif len(clean) > 6:
+        buf, buf_len = [], 0
+        for ln in clean:
+            if buf and (buf_len + len(ln) > 420 or len(buf) >= 4):
+                chunks.append(" ".join(buf))
+                buf, buf_len = [], 0
+            buf.append(ln)
+            buf_len += len(ln) + 1
+        if buf:
+            chunks.append(" ".join(buf))
+    else:
+        chunks = clean
     part_paths = [os.path.join(workdir, f"tts_p{i}.mp3") for i in range(len(chunks))]
-    sem = asyncio.Semaphore(3 if (gkey and voice_key in GEMINI_TTS_VOICES) else 8)
+    sem = asyncio.Semaphore(3 if (gkey and voice_key in GEMINI_TTS_VOICES) else 12)
     async def _run_part(txt, p_path):
         async with sem:
             await synth_tts(txt, voice_key, p_path, pitch_mult, speed_mult, "", gkey)
@@ -1802,17 +1865,14 @@ async def voice_preview(req: VoicePreviewReq):
                     clone_err = str(ee)
                     used_clone = False
             if not used_clone:
-                # Fallback gracefully to pitch-matched Myanmar TTS instead of crashing with 500
-                try:
-                    f0 = await asyncio.to_thread(detect_voice_f0, sample_file)
-                    fb_voice = "thiha_normal" if f0 < 165.0 else "nilar_normal"
-                except Exception:
-                    fb_voice = "nilar_normal"
+                # Local pitch-matched Myanmar TTS fallback (works free without external Colab/API server)
+                fb_voice, matched_pitch = await asyncio.to_thread(_calc_voice_match_params, sample_file)
+                final_pitch = max(0.75, min(1.30, round(matched_pitch * (req.voice_pitch or 1.0), 2)))
                 await synth_tts(
                     text=req.text or "မင်္ဂလာပါ",
                     voice_key=fb_voice,
                     out_mp3=out_mp3,
-                    pitch_mult=req.voice_pitch,
+                    pitch_mult=final_pitch,
                     speed_mult=req.voice_speed,
                     elevenlabs_key=req.elevenlabs_key,
                     gemini_key=req.gemini_key,
@@ -1821,6 +1881,7 @@ async def voice_preview(req: VoicePreviewReq):
                     out_mp3,
                     media_type="audio/mpeg",
                     filename="preview.mp3",
+                    headers={"X-Peno-Clone-Mode": "local_pitch_match"},
                     background=BackgroundTask(shutil.rmtree, workdir, True),
                 )
             if False:
@@ -1927,9 +1988,20 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
                     except Exception:
                         used_clone = False
                 if not used_clone:
-                    if not ekey and not hf_url:
-                        raise RuntimeError("🧬 Voice Clone အတွက် OpenVoice Colab URL သို့မဟုတ် ElevenLabs API Key ထည့်ပေးပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
-                    raise RuntimeError("🧬 Voice Clone Server (Colab URL) မချိတ်ဆက်နိုင်ပါ — Colab ကို ပြန်ဖွင့်ပြီး URL အသစ်ထည့်ပါ (သို့မဟုတ် Direct Dub ကို ရွေးပါ)။")
+                    JOBS[job_id]["message"] = "🧬 ကိုယ်ပိုင်အသံ Pitch ညှိပြီး မြန်မြန် အသံထုတ်နေပါတယ်..."
+                    fb_voice, matched_pitch = await asyncio.to_thread(_calc_voice_match_params, sample_file)
+                    final_pitch = max(0.75, min(1.30, round(matched_pitch * (req.voice_pitch or 1.0), 2)))
+                    await synth_tts_parallel(
+                        req.lines,
+                        fb_voice,
+                        audio_track,
+                        workdir,
+                        final_pitch,
+                        req.voice_speed,
+                        req.elevenlabs_key,
+                        req.gemini_key,
+                    )
+                    used_clone = True
             elif req.use_custom_audio and proj.get("audio") and os.path.exists(proj["audio"]):
                 audio_track = proj["audio"]
             elif req.lines:
