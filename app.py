@@ -1618,6 +1618,124 @@ async def project_build_audio(project_id: str, req: BuildAudioReq):
     return {"status": "ok", "project_id": project_id, "lines": len(lines)}
 
 
+class RecapV2Req(BaseModel):
+    target_minutes: int = 15
+    language: str = "my"
+    gemini_key: str = ""
+
+@app.post("/project_recap_v2/{project_id}")
+async def project_recap_v2(project_id: str, req: RecapV2Req):
+    proj = PROJECTS.get(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project မတွေ့ပါ — ဗီဒီယိုကို ပြန်ရွေးပေးပါ။")
+    audio_path = proj.get("audio")
+    if not audio_path or not os.path.exists(audio_path):
+        raise HTTPException(status_code=404, detail="အသံဖိုင် မတွေ့ပါ — ဗီဒီယိုကို ပြန်ရွေးပေးပါ။")
+    gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
+    if not gkey:
+        raise HTTPException(status_code=400, detail="GEMINI_API_KEY မရှိပါ။")
+
+    dur = float(proj.get("duration") or get_duration(audio_path) or 600.0)
+    target_min = max(1, min(25, int(req.target_minutes or 15)))
+    # ~4-5 spoken narration beats per minute for natural movie recap pacing
+    beat_count = max(8, min(90, target_min * 4))
+    lang = "en" if str(req.language).lower().startswith("en") else "my"
+
+    def _fmt_mmss(sec: float) -> str:
+        s = max(0, int(sec))
+        h, rem = divmod(s, 3600)
+        m, ss = divmod(rem, 60)
+        return f"{h}:{m:02d}:{ss:02d}" if h else f"{m:02d}:{ss:02d}"
+
+    if lang == "en":
+        lang_rule = (
+            "Write punchy, cinematic, engaging ENGLISH movie-recap narration in 3rd person present tense "
+            "(like a top YouTube Movie Recap channel). Explain what happens clearly from opening hook, "
+            "rising conflict, plot twists, climax, to the final ending."
+        )
+    else:
+        lang_rule = (
+            "Write 100% natural, engaging SPOKEN BURMESE (မြန်မာ စကားပြောဟန်) movie-recap narration in 3rd person "
+            "(like a top Burmese YouTube Movie Recap narrator). "
+            "STRICT RULES: NO literary endings (သည်/၏/၌/၎င်း/မည်/၍/သဖြင့်). "
+            "Use natural spoken endings (တယ်/ပြီ/ဘူး/လိုက်တယ်/ဖြစ်သွားတယ်/ပဲ). "
+            "Keep connected Burmese words/particles TOGETHER with NO spaces between syllables "
+            "(BAD: 'အဲ့ ဒီ ရဲစခန်း က လူ တွေ' -> GOOD: 'အဲ့ဒီရဲစခန်းက လူတွေ')."
+        )
+
+    prompt = (
+        f"You are an expert Movie Recap scriptwriter. Listen carefully to the ENTIRE audio track "
+        f"(total duration: {_fmt_mmss(dur)} / {int(dur)} seconds) from start to finish.\n"
+        f"Create a cohesive ~{target_min}-minute movie recap divided into EXACTLY {beat_count} chronological scene beats "
+        f"covering the whole story evenly from 0 seconds to {int(dur)} seconds (Hook -> Setup -> Conflict -> Climax -> Ending).\n\n"
+        f"{lang_rule}\n\n"
+        f"Each beat should be 2–3 natural spoken sentences explaining that scene clearly.\n"
+        f"Return ONLY a valid JSON array (no markdown fences, no extra text) in this exact format:\n"
+        f'[{{"start": 0, "end": 18, "text": "..."}}, {{"start": 45, "end": 65, "text": "..."}}]'
+    )
+
+    mime = get_audio_mime(audio_path)
+    try:
+        file_uri = await asyncio.to_thread(upload_file_to_gemini, audio_path, mime, gkey)
+        raw = await asyncio.to_thread(
+            call_gemini,
+            gkey,
+            [{"text": prompt}, {"file_data": {"mime_type": mime, "file_uri": file_uri}}],
+            0.4,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gemini Recap Error: {e}")
+
+    # Parse JSON array cleanly
+    import json as _json
+    txt = (raw or "").strip()
+    txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.I)
+    txt = re.sub(r"\s*```$", "", txt)
+    m_arr = re.search(r"\[[\s\S]*\]", txt)
+    scenes = []
+    if m_arr:
+        try:
+            parsed = _json.loads(m_arr.group(0))
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if not isinstance(item, dict):
+                        continue
+                    t = str(item.get("text") or "").strip()
+                    if not t:
+                        continue
+                    st = max(0.0, min(dur, float(item.get("start") or 0)))
+                    en = max(st + 2.0, min(dur, float(item.get("end") or (st + 12.0))))
+                    scenes.append({"start": round(st, 1), "end": round(en, 1), "text": t})
+        except Exception:
+            scenes = []
+
+    if not scenes:
+        # Clean line fallback with evenly distributed timestamps
+        fb_lines = [re.sub(r"^\d+[\.\)]\s*", "", ln).strip() for ln in txt.splitlines() if ln.strip()]
+        fb_lines = [ln for ln in fb_lines if len(ln) > 4]
+        step = dur / max(1, len(fb_lines))
+        for i, ln in enumerate(fb_lines):
+            st = round(i * step, 1)
+            en = round(min(dur, st + max(6.0, step * 0.7)), 1)
+            scenes.append({"start": st, "end": en, "text": ln})
+
+    if not scenes:
+        raise HTTPException(status_code=500, detail="Recap script မထွက်လာပါ — ထပ်စမ်းကြည့်ပါ။")
+
+    lines = [sc["text"] for sc in scenes]
+    proj["recap_scenes"] = scenes
+    proj["lines"] = lines
+    return {
+        "status": "ok",
+        "project_id": project_id,
+        "language": lang,
+        "target_minutes": target_min,
+        "duration": dur,
+        "scenes": scenes,
+        "lines": lines,
+    }
+
+
 @app.get("/project_audio_aac/{project_id}")
 def project_audio_aac(project_id: str):
     proj = PROJECTS.get(project_id)
