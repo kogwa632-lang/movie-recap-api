@@ -1168,14 +1168,14 @@ def render_subtitle_png(
 
 def render_watermark_png(text: str, out_png: str):
     safe_text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
-    markup = f'<span font_desc="Padauk Bold 16" foreground="#FFFFFFCC">{safe_text}</span>'
+    markup = f'<span font_desc="Padauk Bold 16" foreground="#FFFFFFC8">{safe_text}</span>'
     subprocess.run(
         [
             "pango-view",
             "--no-display",
             "--markup",
-            "--background=#00000066",
-            "--margin=8",
+            "--background=transparent",
+            "--margin=4",
             "--output",
             out_png,
             "-t",
@@ -1183,6 +1183,21 @@ def render_watermark_png(text: str, out_png: str):
         ],
         check=True,
     )
+    # Add soft transparent drop-shadow (no background box) for readability on bright scenes
+    try:
+        from PIL import Image, ImageFilter
+        fg = Image.open(out_png).convert("RGBA")
+        w, h = fg.size
+        alpha = fg.split()[3]
+        shadow = Image.new("RGBA", (w, h), (0, 0, 0, 185))
+        shadow.putalpha(alpha)
+        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=2))
+        canvas = Image.new("RGBA", (w + 6, h + 6), (0, 0, 0, 0))
+        canvas.alpha_composite(shadow, (3, 3))
+        canvas.alpha_composite(fg, (2, 2))
+        canvas.save(out_png)
+    except Exception:
+        pass
 
 
 def fetch_pollinations_image(prompt: str, out_img: str, w: int, h: int, api_key: str = ""):
@@ -1919,11 +1934,19 @@ def project_stream(project_id: str):
     return FileResponse(proj["video"], media_type="video/mp4")
 
 
-@app.post("/project_upload_audio/{project_id}")
-async def project_upload_audio(project_id: str, file: UploadFile = File(...)):
+def _ensure_proj_shell(project_id: str) -> dict:
     proj = PROJECTS.get(project_id)
     if not proj:
-        raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
+        wd = tempfile.mkdtemp(prefix=f"peno_re_{project_id[:8]}_")
+        proj = {"id": project_id, "workdir": wd, "video": "", "audio": "", "title": project_id, "duration": 0.0, "lines": []}
+        PROJECTS[project_id] = proj
+    elif not proj.get("workdir") or not os.path.exists(proj["workdir"]):
+        proj["workdir"] = tempfile.mkdtemp(prefix=f"peno_re_{project_id[:8]}_")
+    return proj
+
+@app.post("/project_upload_audio/{project_id}")
+async def project_upload_audio(project_id: str, file: UploadFile = File(...)):
+    proj = _ensure_proj_shell(project_id)
     raw_aud = os.path.join(proj["workdir"], "raw_audio" + (Path(file.filename or ".webm").suffix or ".webm"))
     out_mp3 = os.path.join(proj["workdir"], "custom_audio.mp3")
     with open(raw_aud, "wb") as f:
@@ -1944,9 +1967,7 @@ async def project_upload_audio(project_id: str, file: UploadFile = File(...)):
 
 @app.post("/project_upload_voice_sample/{project_id}")
 async def project_upload_voice_sample(project_id: str, file: UploadFile = File(...)):
-    proj = PROJECTS.get(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
+    proj = _ensure_proj_shell(project_id)
     out_sample = os.path.join(proj["workdir"], "voice_sample" + (Path(file.filename or ".mp3").suffix or ".mp3"))
     with open(out_sample, "wb") as f:
         f.write(await file.read())
@@ -2481,7 +2502,7 @@ async def run_export_job(job_id: str, proj: dict, req: ExportReq):
             wm_png = os.path.join(workdir, "wm.png")
             await asyncio.to_thread(render_watermark_png, req.watermark.strip(), wm_png)
             inputs += ["-i", wm_png]
-            chain += f";{last_v}[{in_idx}:v]overlay=20:20[wmv]"
+            chain += f";{last_v}[{in_idx}:v]overlay=x='(W-w-40)*(0.5+0.45*sin(t*0.37))+20':y='(H-h-40)*(0.5+0.45*cos(t*0.23))+20'[wmv]"
             last_v = "[wmv]"
             in_idx += 1
 
@@ -2718,7 +2739,7 @@ async def run_generate_job(job_id: str, req: GenerateReq):
                 wm_png = os.path.join(workdir, "ai_wm.png")
                 await asyncio.to_thread(render_watermark_png, req.watermark.strip(), wm_png)
                 ov_inputs += ["-i", wm_png]
-                ov_chain += f";{ov_last}[{ov_idx}:v]overlay=20:20[awmv]"
+                ov_chain += f";{ov_last}[{ov_idx}:v]overlay=x='(W-w-40)*(0.5+0.45*sin(t*0.37))+20':y='(H-h-40)*(0.5+0.45*cos(t*0.23))+20'[awmv]"
                 ov_last = "[awmv]"
             subprocess.run(
                 ["ffmpeg", "-y", *ov_inputs, "-filter_complex", ov_chain, "-map", ov_last, "-map", "0:a?",
