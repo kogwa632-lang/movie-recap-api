@@ -1412,10 +1412,10 @@ async def project_import_url(req: ImportUrlReq):
             "yt-dlp",
             "--no-check-certificates",
             "--no-playlist",
+            "--no-warnings",
             "--geo-bypass",
-            "--extractor-args", "youtube:player_client=tv_embedded,ios,android,mweb",
-            "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
-            "-f", "best[ext=mp4]/mp4/best",
+            "--extractor-args", "youtube:player_client=android_vr,ios,mweb",
+            "-f", "best[ext=mp4][height<=720]/best[ext=mp4]/bestaudio[ext=m4a]/best",
             "--max-filesize", "300M",
             "--print", "after_move:title",
             "-o", out_vid,
@@ -1443,6 +1443,23 @@ async def project_import_url(req: ImportUrlReq):
         }
         return {"project_id": pid, "title": title, "duration": dur}
     except Exception as e:
+        is_yt = ("youtube.com/" in url.lower()) or ("youtu.be/" in url.lower())
+        if is_yt:
+            # Normalize to watch?v= URL for Gemini direct video analysis (no download needed!)
+            m_yt = re.search(r"(?:youtu\.be/|v=|shorts/)([A-Za-z0-9_-]{11})", url)
+            norm_yt = f"https://www.youtube.com/watch?v={m_yt.group(1)}" if m_yt else url
+            PROJECTS[pid] = {
+                "id": pid,
+                "workdir": workdir,
+                "video": None,
+                "audio": None,
+                "youtube_url": norm_yt,
+                "title": "YouTube Video",
+                "duration": 0.0,
+                "logo": None,
+                "created_at": time.time(),
+            }
+            return {"project_id": pid, "title": "YouTube Video (Direct AI)", "duration": 0.0, "youtube_url": norm_yt}
         cleanup_dir(workdir)
         raise HTTPException(status_code=400, detail=f"Link မှ ဒေါင်းမရပါ: {str(e)}")
 
@@ -1628,14 +1645,31 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
     proj = PROJECTS.get(project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="Project မတွေ့ပါ — ဗီဒီယိုကို ပြန်ရွေးပေးပါ။")
+    yt_url = proj.get("youtube_url")
     audio_path = proj.get("audio")
     if not audio_path or not os.path.exists(audio_path):
+        vid_p = proj.get("video")
+        if vid_p and os.path.exists(vid_p):
+            if is_audio_only_project(proj):
+                audio_path = vid_p
+            else:
+                ext_m4a = os.path.join(proj.get("workdir") or "/tmp", "recap_v2_audio.m4a")
+                try:
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-i", vid_p, "-vn", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-ar", "16000", ext_m4a],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                    )
+                    audio_path = ext_m4a
+                    proj["audio"] = ext_m4a
+                except Exception:
+                    audio_path = None
+    if not yt_url and (not audio_path or not os.path.exists(audio_path)):
         raise HTTPException(status_code=404, detail="အသံဖိုင် မတွေ့ပါ — ဗီဒီယိုကို ပြန်ရွေးပေးပါ။")
     gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
     if not gkey:
         raise HTTPException(status_code=400, detail="GEMINI_API_KEY မရှိပါ။")
 
-    dur = float(proj.get("duration") or get_duration(audio_path) or 600.0)
+    dur = float(proj.get("duration") or (get_duration(audio_path) if audio_path else 0) or 600.0)
     target_min = max(1, min(25, int(req.target_minutes or 15)))
     # ~4-5 spoken narration beats per minute for natural movie recap pacing
     beat_count = max(8, min(90, target_min * 4))
@@ -1674,15 +1708,23 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
         f'[{{"start": 0, "end": 18, "text": "..."}}, {{"start": 45, "end": 65, "text": "..."}}]'
     )
 
-    mime = get_audio_mime(audio_path)
     try:
-        file_uri = await asyncio.to_thread(upload_file_to_gemini, audio_path, mime, gkey)
-        raw = await asyncio.to_thread(
-            call_gemini,
-            gkey,
-            [{"text": prompt}, {"file_data": {"mime_type": mime, "file_uri": file_uri}}],
-            0.4,
-        )
+        if yt_url:
+            raw = await asyncio.to_thread(
+                call_gemini,
+                gkey,
+                [{"text": prompt}, {"file_data": {"file_uri": yt_url}}],
+                0.4,
+            )
+        else:
+            mime = get_audio_mime(audio_path)
+            file_uri = await asyncio.to_thread(upload_file_to_gemini, audio_path, mime, gkey)
+            raw = await asyncio.to_thread(
+                call_gemini,
+                gkey,
+                [{"text": prompt}, {"file_data": {"mime_type": mime, "file_uri": file_uri}}],
+                0.4,
+            )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini Recap Error: {e}")
 
