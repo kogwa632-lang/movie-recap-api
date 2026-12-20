@@ -426,7 +426,7 @@ GEMINI_MODELS = [
 def call_gemini(gemini_key: str, parts: list, json_mode: bool = True) -> str:
     payload = {"contents": [{"parts": parts}]}
     if json_mode:
-        payload["generationConfig"] = {"responseMimeType": "application/json", "maxOutputTokens": 8192}
+        payload["generationConfig"] = {"responseMimeType": "application/json", "maxOutputTokens": 16384}
     body_bytes = json.dumps(payload).encode("utf-8")
     key_q = urllib.parse.quote(gemini_key.strip())
     last_err = None
@@ -1639,15 +1639,23 @@ class RecapV2Req(BaseModel):
     target_minutes: int = 15
     language: str = "my"
     gemini_key: str = ""
+    gemini_file_uri: str = ""
+    gemini_mime: str = ""
+    youtube_url: str = ""
+    duration: float = 0.0
 
 @app.post("/project_recap_v2/{project_id}")
 async def project_recap_v2(project_id: str, req: RecapV2Req):
     proj = PROJECTS.get(project_id)
-    if not proj:
+    cached_uri = (req.gemini_file_uri or (proj.get("gemini_file_uri") if proj else "") or "").strip()
+    cached_mime = (req.gemini_mime or (proj.get("gemini_mime") if proj else "") or "audio/mp4").strip()
+    yt_url = (req.youtube_url or (proj.get("youtube_url") if proj else "") or "").strip()
+
+    if not proj and not cached_uri and not yt_url:
         raise HTTPException(status_code=404, detail="Project မတွေ့ပါ — ဗီဒီယိုကို ပြန်ရွေးပေးပါ။")
-    yt_url = proj.get("youtube_url")
-    audio_path = proj.get("audio")
-    if not audio_path or not os.path.exists(audio_path):
+
+    audio_path = proj.get("audio") if proj else None
+    if proj and (not audio_path or not os.path.exists(audio_path)):
         vid_p = proj.get("video")
         if vid_p and os.path.exists(vid_p):
             if is_audio_only_project(proj):
@@ -1663,13 +1671,13 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
                     proj["audio"] = ext_m4a
                 except Exception:
                     audio_path = None
-    if not yt_url and (not audio_path or not os.path.exists(audio_path)):
+    if not yt_url and not cached_uri and (not audio_path or not os.path.exists(audio_path)):
         raise HTTPException(status_code=404, detail="အသံဖိုင် မတွေ့ပါ — ဗီဒီယိုကို ပြန်ရွေးပေးပါ။")
     gkey = get_key(req.gemini_key, "GEMINI_API_KEY")
     if not gkey:
         raise HTTPException(status_code=400, detail="GEMINI_API_KEY မရှိပါ။")
 
-    dur = float(proj.get("duration") or (get_duration(audio_path) if audio_path else 0) or 600.0)
+    dur = float((proj.get("duration") if proj else 0) or req.duration or (get_duration(audio_path) if (audio_path and os.path.exists(audio_path)) else 0) or 600.0)
     target_min = max(1, min(25, int(req.target_minutes or 15)))
     # ~4-5 spoken narration beats per minute for natural movie recap pacing
     beat_count = max(8, min(90, target_min * 4))
@@ -1708,6 +1716,8 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
         f'[{{"start": 0, "end": 18, "text": "..."}}, {{"start": 45, "end": 65, "text": "..."}}]'
     )
 
+    used_file_uri = cached_uri
+    used_mime = cached_mime
     try:
         if yt_url:
             raw = await asyncio.to_thread(
@@ -1716,25 +1726,44 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
                 [{"text": prompt}, {"file_data": {"file_uri": yt_url}}],
                 True,
             )
+        elif cached_uri:
+            try:
+                raw = await asyncio.to_thread(
+                    call_gemini,
+                    gkey,
+                    [{"text": prompt}, {"file_data": {"mime_type": cached_mime, "file_uri": cached_uri}}],
+                    True,
+                )
+            except Exception as ce:
+                if audio_path and os.path.exists(audio_path):
+                    used_file_uri = ""
+                    raw = None
+                else:
+                    raise HTTPException(status_code=410, detail=f"Cached Gemini file expired — ဗီဒီယိုကို ပြန်ရွေးပေးပါ။ ({ce})")
         else:
+            raw = None
+
+        if raw is None:
             ap_low = str(audio_path).lower()
             if ap_low.endswith(".mp3"):
-                mime = "audio/mpeg"
+                used_mime = "audio/mpeg"
             elif ap_low.endswith(".wav"):
-                mime = "audio/wav"
+                used_mime = "audio/wav"
             elif ap_low.endswith((".ogg", ".opus")):
-                mime = "audio/ogg"
+                used_mime = "audio/ogg"
             elif ap_low.endswith(".webm"):
-                mime = "audio/webm"
+                used_mime = "audio/webm"
             else:
-                mime = get_audio_mime(proj)
-            file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, audio_path, mime)
+                used_mime = get_audio_mime(proj) if proj else "audio/mp4"
+            used_file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, audio_path, used_mime)
             raw = await asyncio.to_thread(
                 call_gemini,
                 gkey,
-                [{"text": prompt}, {"file_data": {"mime_type": mime, "file_uri": file_uri}}],
+                [{"text": prompt}, {"file_data": {"mime_type": used_mime, "file_uri": used_file_uri}}],
                 True,
             )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini Recap Error: {e}")
 
@@ -1781,9 +1810,51 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
             scenes = []
 
     if not scenes:
-        # Clean line fallback with evenly distributed timestamps
-        fb_lines = [re.sub(r"^\d+[\.\)]\s*", "", ln).strip() for ln in txt.splitlines() if ln.strip()]
-        fb_lines = [ln for ln in fb_lines if len(ln) > 4]
+        # Recover individual JSON objects even if the array closing bracket was truncated
+        def _to_sec_fb(v, default=0.0):
+            if v is None:
+                return default
+            if isinstance(v, (int, float)):
+                return float(v)
+            s = str(v).strip()
+            if ":" in s:
+                parts = s.split(":")
+                try:
+                    if len(parts) == 3:
+                        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+                    if len(parts) == 2:
+                        return int(parts[0]) * 60 + float(parts[1])
+                except Exception:
+                    return default
+            try:
+                return float(s)
+            except Exception:
+                return default
+
+        for m_obj in re.finditer(r'\{[^{}]*"text"\s*:\s*"(?:\\.|[^"\\])*"[^{}]*\}', txt):
+            try:
+                obj = _json.loads(m_obj.group(0))
+                t = str(obj.get("text") or "").strip()
+                if not t:
+                    continue
+                st = max(0.0, min(dur, _to_sec_fb(obj.get("start"), 0.0)))
+                en = max(st + 2.0, min(dur, _to_sec_fb(obj.get("end"), st + 12.0)))
+                scenes.append({"start": round(st, 1), "end": round(en, 1), "text": t})
+            except Exception:
+                continue
+
+    if not scenes:
+        # Last-resort line fallback with JSON stripping
+        fb_lines = []
+        for ln in txt.splitlines():
+            ln = re.sub(r"^\d+[\.\)]\s*", "", ln).strip()
+            if not ln or ln in ("[", "]", "{", "}", ","):
+                continue
+            m_t = re.search(r'"text"\s*:\s*"((?:\\.|[^"\\])*)"', ln)
+            if m_t:
+                ln = m_t.group(1).replace('\\"', '"').strip()
+            if len(ln) > 4:
+                fb_lines.append(ln)
         step = dur / max(1, len(fb_lines))
         for i, ln in enumerate(fb_lines):
             st = round(i * step, 1)
@@ -1794,8 +1865,12 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
         raise HTTPException(status_code=500, detail="Recap script မထွက်လာပါ — ထပ်စမ်းကြည့်ပါ။")
 
     lines = [sc["text"] for sc in scenes]
-    proj["recap_scenes"] = scenes
-    proj["lines"] = lines
+    if proj is not None:
+        proj["recap_scenes"] = scenes
+        proj["lines"] = lines
+        if used_file_uri:
+            proj["gemini_file_uri"] = used_file_uri
+            proj["gemini_mime"] = used_mime
     return {
         "status": "ok",
         "project_id": project_id,
@@ -1804,6 +1879,9 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
         "duration": dur,
         "scenes": scenes,
         "lines": lines,
+        "gemini_file_uri": used_file_uri,
+        "gemini_mime": used_mime,
+        "gemini_uploaded_at": int(time.time() * 1000) if used_file_uri else 0,
     }
 
 
