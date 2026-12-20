@@ -1714,16 +1714,26 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
                 call_gemini,
                 gkey,
                 [{"text": prompt}, {"file_data": {"file_uri": yt_url}}],
-                0.4,
+                True,
             )
         else:
-            mime = get_audio_mime(audio_path)
-            file_uri = await asyncio.to_thread(upload_file_to_gemini, audio_path, mime, gkey)
+            ap_low = str(audio_path).lower()
+            if ap_low.endswith(".mp3"):
+                mime = "audio/mpeg"
+            elif ap_low.endswith(".wav"):
+                mime = "audio/wav"
+            elif ap_low.endswith((".ogg", ".opus")):
+                mime = "audio/ogg"
+            elif ap_low.endswith(".webm"):
+                mime = "audio/webm"
+            else:
+                mime = get_audio_mime(proj)
+            file_uri = await asyncio.to_thread(upload_to_gemini_files, gkey, audio_path, mime)
             raw = await asyncio.to_thread(
                 call_gemini,
                 gkey,
                 [{"text": prompt}, {"file_data": {"mime_type": mime, "file_uri": file_uri}}],
-                0.4,
+                True,
             )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Gemini Recap Error: {e}")
@@ -1745,8 +1755,27 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
                     t = str(item.get("text") or "").strip()
                     if not t:
                         continue
-                    st = max(0.0, min(dur, float(item.get("start") or 0)))
-                    en = max(st + 2.0, min(dur, float(item.get("end") or (st + 12.0))))
+                    def _to_sec(v, default=0.0):
+                        if v is None:
+                            return default
+                        if isinstance(v, (int, float)):
+                            return float(v)
+                        s = str(v).strip()
+                        if ":" in s:
+                            parts = s.split(":")
+                            try:
+                                if len(parts) == 3:
+                                    return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+                                if len(parts) == 2:
+                                    return int(parts[0]) * 60 + float(parts[1])
+                            except Exception:
+                                return default
+                        try:
+                            return float(s)
+                        except Exception:
+                            return default
+                    st = max(0.0, min(dur, _to_sec(item.get("start"), 0.0)))
+                    en = max(st + 2.0, min(dur, _to_sec(item.get("end"), st + 12.0)))
                     scenes.append({"start": round(st, 1), "end": round(en, 1), "text": t})
         except Exception:
             scenes = []
