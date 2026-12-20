@@ -1647,7 +1647,25 @@ async def project_build_audio(project_id: str, req: BuildAudioReq):
         await synth_tts_parallel(lines, req.voice, out_mp3, wd, req.voice_pitch, req.voice_speed, req.elevenlabs_key, req.gemini_key)
     proj["audio"] = out_mp3
     proj["lines"] = lines
-    return {"status": "ok", "project_id": project_id, "lines": len(lines)}
+    # Pre-encode lightweight mono AAC immediately so Android download starts in <1s with no timeout
+    out_m4a = os.path.join(wd, "voice_mux.m4a")
+    try:
+        await asyncio.to_thread(
+            subprocess.run,
+            [
+                "ffmpeg", "-y", "-i", out_mp3,
+                "-vn", "-c:a", "aac", "-b:a", "64k", "-ar", "24000", "-ac", "1",
+                "-movflags", "+faststart",
+                out_m4a,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        proj["audio_aac"] = out_m4a
+    except Exception:
+        proj["audio_aac"] = ""
+    return {"status": "ok", "project_id": project_id, "lines": len(lines), "aac_ready": bool(proj.get("audio_aac"))}
 
 
 class RecapV2Req(BaseModel):
@@ -1724,7 +1742,10 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
         f"You are an expert Movie Recap scriptwriter. Listen carefully to the ENTIRE audio track "
         f"(total duration: {_fmt_mmss(dur)} / {int(dur)} seconds) from start to finish.\n"
         f"Create a cohesive ~{target_min}-minute movie recap divided into EXACTLY {beat_count} chronological scene beats "
-        f"covering the whole story evenly from 0 seconds to {int(dur)} seconds (Hook -> Setup -> Conflict -> Climax -> Ending).\n\n"
+        f"covering the whole story from start to finish (Hook -> Setup -> Conflict -> Climax -> Ending).\n"
+        f"STRICT SCENE RULES: SKIP all studio logos, opening title cards, opening credits, black screens, "
+        f"subtitle/text-only screens, and end credits! Every beat's start/end timestamp MUST point ONLY to real "
+        f"on-screen movie story/character action scenes (start after the opening credits and stop before the end credits).\n\n"
         f"{lang_rule}\n\n"
         f"Each beat should be 2–3 natural spoken sentences explaining that scene clearly.\n"
         f"Return ONLY a valid JSON array (no markdown fences, no extra text) in this exact format:\n"
@@ -1905,6 +1926,9 @@ def project_audio_aac(project_id: str):
     proj = PROJECTS.get(project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="Project မတွေ့ပါ။")
+    cached_m4a = proj.get("audio_aac") or os.path.join(proj["workdir"], "voice_mux.m4a")
+    if cached_m4a and os.path.exists(cached_m4a) and os.path.getsize(cached_m4a) > 1000:
+        return FileResponse(cached_m4a, media_type="audio/mp4", filename="peno_voice.m4a")
     aud = proj.get("audio")
     if not aud or not os.path.exists(aud):
         raise HTTPException(status_code=404, detail="အသံဖိုင် (Voiceover) မထုတ်ရသေးပါ။")
@@ -1913,7 +1937,7 @@ def project_audio_aac(project_id: str):
         subprocess.run(
             [
                 "ffmpeg", "-y", "-i", aud,
-                "-vn", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+                "-vn", "-c:a", "aac", "-b:a", "64k", "-ar", "24000", "-ac", "1",
                 "-movflags", "+faststart",
                 out_m4a,
             ],
@@ -1921,6 +1945,7 @@ def project_audio_aac(project_id: str):
             stderr=subprocess.DEVNULL,
             check=True,
         )
+        proj["audio_aac"] = out_m4a
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AAC convert error: {e}")
     return FileResponse(out_m4a, media_type="audio/mp4", filename="peno_voice.m4a")
