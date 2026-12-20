@@ -1713,7 +1713,7 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
     dur = float((proj.get("duration") if proj else 0) or req.duration or (get_duration(audio_path) if (audio_path and os.path.exists(audio_path)) else 0) or 600.0)
     target_min = max(1, min(25, int(req.target_minutes or 15)))
     # ~4-5 spoken narration beats per minute for natural movie recap pacing
-    beat_count = max(8, min(90, target_min * 4))
+    beat_count = max(8, min(45, target_min * 3))
     lang = "en" if str(req.language).lower().startswith("en") else "my"
 
     def _fmt_mmss(sec: float) -> str:
@@ -1724,30 +1724,38 @@ async def project_recap_v2(project_id: str, req: RecapV2Req):
 
     if lang == "en":
         lang_rule = (
-            "Write punchy, cinematic, engaging ENGLISH movie-recap narration in 3rd person present tense "
-            "(like a top YouTube Movie Recap channel). Explain what happens clearly from opening hook, "
-            "rising conflict, plot twists, climax, to the final ending."
+            "Write gripping, cinematic ENGLISH movie-recap storytelling in 3rd person present tense "
+            "(like Mystery Recapped / Top YouTube Movie Recap narrators). "
+            "Open with a strong HOOK (intriguing question, twist, or high-stakes moment — never a boring summary intro). "
+            "Connect EVERY beat seamlessly with cause-and-effect transitions ('Because of that...', 'Little did he know...', "
+            "'Just when things seem safe...', 'That forces him to...'). "
+            "Build suspense, humor, and emotional stakes. Never write dry disconnected scene descriptions."
         )
     else:
         lang_rule = (
-            "Write 100% natural, engaging SPOKEN BURMESE (မြန်မာ စကားပြောဟန်) movie-recap narration in 3rd person "
-            "(like a top Burmese YouTube Movie Recap narrator). "
-            "STRICT RULES: NO literary endings (သည်/၏/၌/၎င်း/မည်/၍/သဖြင့်). "
-            "Use natural spoken endings (တယ်/ပြီ/ဘူး/လိုက်တယ်/ဖြစ်သွားတယ်/ပဲ). "
-            "Keep connected Burmese words/particles TOGETHER with NO spaces between syllables "
-            "(BAD: 'အဲ့ ဒီ ရဲစခန်း က လူ တွေ' -> GOOD: 'အဲ့ဒီရဲစခန်းက လူတွေ')."
+            "Write gripping, addictive SPOKEN BURMESE (မြန်မာ စကားပြောဟန်) movie-recap storytelling in 3rd person "
+            "(like a top viral Burmese YouTube/TikTok Movie Recap channel). "
+            "STORYTELLING RULES:\n"
+            "- Beat 1 MUST start with a strong HOOK (စိတ်ဝင်စားစရာ မေးခွန်း/အချိုးအကွေ့/ထူးခြားတဲ့ အဖြစ်အပျက် — 'ဒီဇာတ်ကားကတော့...' လို ပျင်းစရာ အစ မသုံးပါနဲ့).\n"
+            "- Connect EVERY beat smoothly to the previous one using natural Burmese transitions "
+            "('ဒါပေမဲ့...', 'အဲ့ဒီအချိန်မှာပဲ...', 'မထင်မှတ်ထားတဲ့...', 'ဒီလိုနဲ့...', 'တကယ်တမ်းတော့...', 'ဒါကြောင့်ပဲ...').\n"
+            "- Keep character names, relationships, and motivations consistent so the whole script reads like ONE continuous exciting story — never jump randomly between unrelated scenes.\n"
+            "- Skip boring small talk or dry Wikipedia-style listing; focus on conflict, suspense, twists, humor, and emotional payoff.\n"
+            "- STRICT LANGUAGE: 100% natural spoken Burmese (စကားပြောဟန်), NO literary endings (သည်/၏/၌/၎င်း/မည်/၍/သဖြင့်). "
+            "Use lively spoken endings (တယ်/ပြီ/ဘူး/လိုက်တယ်/ဖြစ်သွားတယ်/နေတာပဲ/ဆိုပါတော့). "
+            "Keep connected Burmese words/particles TOGETHER with NO extra spaces between syllables."
         )
 
     prompt = (
-        f"You are an expert Movie Recap scriptwriter. Listen carefully to the ENTIRE audio track "
+        f"You are a viral Movie Recap storyteller. Listen carefully to the ENTIRE audio track "
         f"(total duration: {_fmt_mmss(dur)} / {int(dur)} seconds) from start to finish.\n"
-        f"Create a cohesive ~{target_min}-minute movie recap divided into EXACTLY {beat_count} chronological scene beats "
-        f"covering the whole story from start to finish (Hook -> Setup -> Conflict -> Climax -> Ending).\n"
+        f"Craft ONE tightly connected, exciting ~{target_min}-minute movie recap divided into EXACTLY {beat_count} flowing chronological beats "
+        f"(Hook -> Setup -> Rising Conflict -> Plot Twists -> Climax -> Satisfying Ending).\n"
         f"STRICT SCENE RULES: SKIP all studio logos, opening title cards, opening credits, black screens, "
         f"subtitle/text-only screens, and end credits! Every beat's start/end timestamp MUST point ONLY to real "
-        f"on-screen movie story/character action scenes (start after the opening credits and stop before the end credits).\n\n"
+        f"on-screen movie story/character action scenes.\n\n"
         f"{lang_rule}\n\n"
-        f"Each beat should be 2–3 natural spoken sentences explaining that scene clearly.\n"
+        f"Each beat should be 2–4 smooth, connected spoken sentences that naturally hand off into the next beat (like one continuous voiceover script, NOT isolated bullet points).\n"
         f"Return ONLY a valid JSON array (no markdown fences, no extra text) in this exact format:\n"
         f'[{{"start": 0, "end": 18, "text": "..."}}, {{"start": 45, "end": 65, "text": "..."}}]'
     )
